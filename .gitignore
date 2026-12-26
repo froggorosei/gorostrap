@@ -1,0 +1,8 @@
+/target
+/*.exe
+/config.json
+/accounts.json
+/private_servers.json
+/data/
+/backups/
+/*.log

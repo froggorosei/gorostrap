@@ -1,0 +1,55 @@
+# Gorostrap
+
+**Gorostrap** is a 100% open-source, free, zero-telemetry Windows Roblox bootstrapper & optimizer written in **Rust (`edition = "2021"`)** with a clean native `eframe`/`egui` interface styled after modern open-source bootstrappers (Froststrap / Voidstrap).
+
+It implements the legitimate optimization, customization, and quality-of-life feature set of Rajastrap **without** obfuscation, encryption, malware, forced updaters, anti-debug crashes, or system `hosts`/MITM tampering.
+
+---
+
+## Features
+
+- **Fast Flags & Binary Flag Scanner**
+  - Scans your installed `RobloxPlayerBeta.exe` (and merges Roblox's public `PCDesktopClient` allowlist) to validate every flag and strip unavailable flags automatically.
+  - Inline-editable Fast Flag Editor with search, Preset Flags catalog, Copy All, Import JSON, and Export JSON.
+  - One-click controls for Rendering Mode (Direct3D 11 / 10 / Vulkan / OpenGL), MSAA, Texture Quality, DPI Scaling, Gray Sky, Pause Voxelizer, Disable Grass, Override Graphics Quality, Mesh Details, FPS Cap / Uncapper (`Find` unlocks beyond 240), Show FPS, Apply Rate, and Reset Defaults.
+- **Fast Flags Safe**
+  - **GPU Profile Optimizer** (auto-detects your GPU and applies safe client-side flags + Windows DirectX High-Performance GPU preference).
+  - **Universal Fast Flags** (`Off`, `Extreme`, `No Render`, `No Textures` with automatic reversible material backups + `Keep Body` options) — works on NVIDIA, AMD, Intel, and iGPUs.
+  - **Standalone Flags**: No Animations, No Sounds (reversible backup), and Blox Fruits optimization presets (`Clear Control Room`, `Remove Skull Guitar X`, `Remove Race Accessories`, `Remove Accessories`).
+- **System Optimizer (Optimization Bootstrapper Extras)**
+  - Process Priority (`Normal` / `Above Normal` / `High`), EcoQoS Power Throttling disable, Force Discrete GPU, Disable Fullscreen Optimizations, automatic High-Performance Power Plan (restored on exit), Roblox Telemetry Disable flags, Periodic RAM Trimmer (`K32EmptyWorkingSet`), Orphaned Crash Handler Sweeper, live RAM/Roblox telemetry, and a Roblox endpoint TCP Ping Checker.
+- **In-Game Settings (`GlobalBasicSettings_13.xml`)**
+  - Visual editor for Graphics (Framerate limit, Start quality, Fullscreen, Max quality, Vignette), Audio (Master, Studio, Party, Voice chat), and Input (Mouse sensitivity, Invert camera Y, Haptic strength), with automatic `.bak` backup, 1-click restore, and optional Read-Only Lock.
+- **Mods & Custom Mods**
+  - **Mouse Cursors**: Capture your current Windows desktop cursor (`Use Windows Cursor`), import custom PNG cursors, or use Classic White / Default (preserved across Roblox updates).
+  - **Custom Fonts**: Import `.ttf` or `.otf` fonts cleanly across Roblox font families.
+  - **Character & Animation Changer**: Client-side profile for Headless, Korblox, Remove Accessories, Invisible Body, global Animation Packs, and Blox Fruits per-action animation overrides.
+  - **Custom Mods**: Built-in reversible `Purple Sky` and `Purple Portal` presets plus `.json` user preset importer.
+- **Multi-Account Manager & Private Servers**
+  - Save multiple Roblox accounts locally (`accounts.json` — plaintext, gitignored, with `Show Accounts` privacy masking and custom notes) and launch directly via official Roblox authentication tickets.
+  - Save Roblox private server links (`/share?code=...` or `/games/<id>?privateServerLinkCode=...`) and wire any server to the persistent bottom `Launch Private Server` button.
+- **Cleanup, Hardware Specs & Settings**
+  - Measure and clear Roblox cache, shader caches, and logs, or uninstall/reinstall Roblox directly from Roblox's official CDN (`setup.rbxcdn.com`).
+  - Inspect and selectively reveal/copy PC hardware specs (`CPU`, `GPU`, `RAM`, `Storage`, `Motherboard`, `Display Refresh Rate`, `OS`).
+  - Dark / Light / System themes, Froststrap & Voidstrap accent presets, Replace Roblox Window Icon, `roblox-player:` URI protocol registration, System Tray (`Hide To Tray On Launch` / `Close To Tray`), Discord Rich Presence, Anti-AFK keep-awake, and `Launch With Roblox` / `Close With Roblox` companion app automation.
+
+---
+
+## Building from Source
+
+Requires Rust (`cargo` / `rustc`) on Windows:
+
+```powershell
+cargo check
+cargo test
+cargo build --release
+```
+
+The compiled executable is output to `target\release\gorostrap.exe`.
+
+---
+
+## Transparency & License
+
+- **No obfuscation, no packed/encrypted payloads, no telemetry, no hidden network calls.**
+- Licensed under the **MIT License** — see [LICENSE](LICENSE).
