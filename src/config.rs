@@ -613,13 +613,21 @@ impl Default for OptimizerConfig {
 pub enum ThemeMode {
     #[default]
     Dark,
+    Oled,
+    Catppuccin,
+    Nord,
+    Dracula,
     Light,
     SystemDefault,
 }
 
 impl ThemeMode {
     pub const ALL: &'static [(Self, &'static str)] = &[
-        (Self::Dark, "Dark"),
+        (Self::Dark, "Dark (Froststrap)"),
+        (Self::Oled, "OLED Pitch Black"),
+        (Self::Catppuccin, "Catppuccin Mocha"),
+        (Self::Nord, "Nord"),
+        (Self::Dracula, "Dracula"),
         (Self::Light, "Light"),
         (Self::SystemDefault, "System default"),
     ];
@@ -631,17 +639,23 @@ pub enum AccentPreset {
     Emerald,
     FrostCyan,
     VoidViolet,
+    SkyBlue,
+    TealMint,
     Crimson,
     Amber,
+    RosePink,
 }
 
 impl AccentPreset {
     pub const ALL: &'static [(Self, &'static str)] = &[
-        (Self::Emerald, "Emerald (Froststrap)"),
+        (Self::Emerald, "Emerald"),
         (Self::FrostCyan, "Frost Cyan"),
-        (Self::VoidViolet, "Void Violet (Voidstrap)"),
+        (Self::VoidViolet, "Void Violet"),
+        (Self::SkyBlue, "Sky Blue"),
+        (Self::TealMint, "Teal Mint"),
         (Self::Crimson, "Crimson"),
         (Self::Amber, "Amber Gold"),
+        (Self::RosePink, "Rose"),
     ];
 
     pub fn rgb(self) -> (u8, u8, u8) {
@@ -649,8 +663,11 @@ impl AccentPreset {
             Self::Emerald => (34, 197, 94),
             Self::FrostCyan => (56, 189, 248),
             Self::VoidViolet => (168, 85, 247),
+            Self::SkyBlue => (108, 164, 245),
+            Self::TealMint => (79, 224, 166),
             Self::Crimson => (239, 68, 68),
             Self::Amber => (245, 158, 11),
+            Self::RosePink => (244, 114, 182),
         }
     }
 }
@@ -661,6 +678,7 @@ pub struct SettingsConfig {
     pub theme_mode: ThemeMode,
     pub accent_preset: AccentPreset,
     pub replace_roblox_icon: bool,
+    pub clear_cache_on_launch: bool,
     pub close_bg_roblox_on_exit: bool,
     pub hide_to_tray_on_launch: bool,
     pub close_to_tray: bool,
@@ -677,6 +695,7 @@ impl Default for SettingsConfig {
             theme_mode: ThemeMode::Dark,
             accent_preset: AccentPreset::Emerald,
             replace_roblox_icon: true,
+            clear_cache_on_launch: false,
             close_bg_roblox_on_exit: false,
             hide_to_tray_on_launch: false,
             close_to_tray: false,

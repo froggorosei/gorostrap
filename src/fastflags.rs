@@ -16,8 +16,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const VALID_PREFIXES: &[&str] = &[
-    "FFlag", "DFFlag", "SFFlag", "FInt", "DFInt", "SFInt", "FString", "DFString", "SFString",
-    "FLog", "DFLog", "SFLog",
+    "FFlag", "DFFlag", "SFFlag", "FInt", "DFInt", "SFInt", "FFloat", "DFFloat", "SFFloat",
+    "FString", "DFString", "SFString", "FLog", "DFLog", "SFLog",
+];
+
+const CLIENT_RESOLVE_PREFIXES: &[&str] = &[
+    "DFFlag", "DFInt", "DFLog", "DFString", "DFFloat", "FFlag", "FInt", "FLog", "FString", "FFloat",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -56,6 +60,28 @@ pub fn is_valid_fastflag_key(key: &str) -> bool {
         return false;
     }
     key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Resolves an unprefixed FastFlag name (e.g. `TaskSchedulerTargetFps`) against the scanned
+/// Roblox binary index, matching Fleasion v2.5.1's `qualified_matches` behavior.
+pub fn resolve_fastflag_key(raw: &str, scanned: &HashSet<String>) -> Option<String> {
+    let trimmed = raw.trim();
+    if is_valid_fastflag_key(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.is_empty()
+        || trimmed.len() > 120
+        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    for prefix in CLIENT_RESOLVE_PREFIXES {
+        let candidate = format!("{prefix}{trimmed}");
+        if scanned.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Parses a user-entered string value into the appropriate JSON primitive (bool, int, float, or string).
@@ -440,8 +466,16 @@ pub fn compile_effective_flags(cfg: &AppConfig) -> BTreeMap<String, Value> {
         flags.insert("FIntRenderMaxShadowAtlasUsageBeforeDownscale".into(), Value::from(0));
     }
     if sf.remove_race_accessories || sf.remove_accessories {
-        flags.insert("DFIntMaxFrameBufferSize".into(), Value::from(4));
+        // Real client-side visual reduction flags (reduces accessory/mesh/effect LOD & wind).
+        // Note: Stripping specific server-streamed Blox Fruits accessory asset IDs requires
+        // an asset-replacement proxy such as Fleasion (see Fleasion Companion Export).
         flags.insert("FFlagGlobalWindRendering".into(), Value::Bool(false));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistance".into(), Value::from(0));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistanceL12".into(), Value::from(0));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistanceL23".into(), Value::from(0));
+        flags.insert("DFIntCSGLevelOfDetailSwitchingDistanceL34".into(), Value::from(0));
+        flags.insert("DFIntCullFactorPixelThresholdMainViewHighQuality".into(), Value::from(10000));
+        flags.insert("DFIntCullFactorPixelThresholdMainViewLowQuality".into(), Value::from(10000));
     }
 
     // 9. Optimizer Telemetry & Fullscreen tweaks
@@ -580,6 +614,25 @@ pub fn preset_flags_catalog() -> Vec<(&'static str, &'static str, &'static str)>
     ]
 }
 
+/// Exports active Gorostrap FastFlags as a Fleasion v2.5.1 compatible FastFlag profile JSON
+/// (`%LocalAppData%\FleasionNT\FastFlagProfiles\Gorostrap.json` or user-selected path).
+pub fn export_fleasion_fflag_profile(cfg: &AppConfig) -> Result<PathBuf, String> {
+    let compiled = compile_effective_flags(cfg);
+    let mut obj = Map::new();
+    for (k, v) in compiled {
+        obj.insert(k, v);
+    }
+    let pretty = serde_json::to_string_pretty(&Value::Object(obj))
+        .map_err(|e| format!("Failed encoding Fleasion profile: {e}"))?;
+    let local = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string()));
+    let dir = local.join("FleasionNT").join("FastFlagProfiles");
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
+    let dest = dir.join("Gorostrap.json");
+    atomic_write_string(&dest, &pretty)?;
+    Ok(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,8 +641,19 @@ mod tests {
     fn validates_fastflag_keys() {
         assert!(is_valid_fastflag_key("DFIntTaskSchedulerTargetFps"));
         assert!(is_valid_fastflag_key("FFlagDebugSkyGray"));
+        assert!(is_valid_fastflag_key("DFFloatRenderScale"));
         assert!(!is_valid_fastflag_key("NotAFlag"));
         assert!(!is_valid_fastflag_key("FFlag Bad Space"));
+    }
+
+    #[test]
+    fn resolves_unprefixed_fastflag_keys() {
+        let mut scanned = HashSet::new();
+        scanned.insert("DFIntTaskSchedulerTargetFps".to_string());
+        assert_eq!(
+            resolve_fastflag_key("TaskSchedulerTargetFps", &scanned).as_deref(),
+            Some("DFIntTaskSchedulerTargetFps")
+        );
     }
 
     #[test]

@@ -22,6 +22,16 @@ struct AuthenticatedUserResp {
     display_name: Option<String>,
 }
 
+/// Builds a hardened HTTP client that NEVER follows cross-host redirects while carrying
+/// a `.ROBLOSECURITY` cookie (direct fix inspired by the Fleasion v2.5.1 security advisory).
+fn build_roblox_auth_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))
+}
+
 /// Validates a `.ROBLOSECURITY` cookie against Roblox's official authenticated-user API and
 /// returns the account username (plus display name if different).
 pub async fn verify_roblox_cookie(cookie: &str) -> Result<String, String> {
@@ -29,10 +39,7 @@ pub async fn verify_roblox_cookie(cookie: &str) -> Result<String, String> {
     if clean.is_empty() {
         return Err("Cookie is empty.".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = build_roblox_auth_client(12)?;
 
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(BROWSER_UA));
@@ -73,10 +80,7 @@ pub async fn exchange_auth_ticket(cookie: &str) -> Result<String, String> {
     if clean.is_empty() {
         return Err("Account has no .ROBLOSECURITY cookie saved.".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = build_roblox_auth_client(15)?;
 
     let url = "https://auth.roblox.com/v1/authentication-ticket";
     let cookie_val = HeaderValue::from_str(&format!(".ROBLOSECURITY={clean}"))
@@ -124,12 +128,24 @@ pub async fn exchange_auth_ticket(cookie: &str) -> Result<String, String> {
         ));
     }
 
-    resp.headers()
+    let ticket = resp
+        .headers()
         .get("rbx-authentication-ticket")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Roblox did not return an authentication ticket.".to_string())
+        .ok_or_else(|| "Roblox did not return an authentication ticket.".to_string())?;
+    if ticket.contains(['+', '\r', '\n', '\0']) {
+        return Err("Invalid Roblox authentication ticket format.".to_string());
+    }
+    Ok(ticket)
+}
+
+/// Builds Roblox Player's official authenticated app launch protocol URI (matching Fleasion v2.5.1).
+pub fn build_auth_ticket_app_uri(ticket: &str, launch_time_ms: u128) -> String {
+    format!(
+        "roblox-player:1+launchmode:app+gameinfo:{ticket}+launchtime:{launch_time_ms}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +247,11 @@ pub async fn launch_roblox(
         ));
     }
 
+    // 0. Optional Clear Cache on Launch (clears rbx-storage.db + Temp/Roblox like Fleasion v2.5.1)
+    if cfg.settings.clear_cache_on_launch {
+        let _ = crate::roblox::clear_roblox_cache();
+    }
+
     // 1. Apply FastFlags (honoring Remove Unavailable Flags if scanned)
     let scanned = ScannedFlagsCache::load();
     let allow = if scanned.flags.is_empty() {
@@ -308,12 +329,7 @@ pub async fn launch_roblox(
         launch_desc = format!("Joined Private Server '{}' ({version_name})", ps.name);
     } else if let Some(acc) = account.filter(|a| !a.roblosecurity.trim().is_empty()) {
         let ticket = exchange_auth_ticket(&acc.roblosecurity).await?;
-        args.push("--app".to_string());
-        args.push("-t".to_string());
-        args.push(ticket);
-        args.push("-b".to_string());
-        args.push(tracker_id);
-        args.push(format!("--launchtime={now_ms}"));
+        args.push(build_auth_ticket_app_uri(&ticket, now_ms));
         launch_desc = format!("Launched as '{}' ({version_name})", acc.username);
     } else {
         args.push("--app".to_string());

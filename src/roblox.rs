@@ -31,6 +31,25 @@ pub fn roblox_downloads_dir() -> PathBuf {
     roblox_root_dir().join("Downloads")
 }
 
+/// Modern Roblox asset/redirect storage DB paths (standard Windows + Microsoft Store GDK),
+/// matching Fleasion v2.5.1's cache discovery.
+pub fn roblox_storage_db_files() -> Vec<PathBuf> {
+    let local = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string()));
+    let mut files = Vec::new();
+    for root in [local.join("Roblox"), local.join("RobloxPCGDK")] {
+        for name in ["rbx-storage.db", "rbx-storage.db-wal", "rbx-storage.db-shm"] {
+            files.push(root.join(name));
+        }
+    }
+    files
+}
+
+/// Fleasion v2.5.1 config directory (`%LocalAppData%\FleasionNT\configs`), if present.
+pub fn fleasion_configs_dir() -> PathBuf {
+    let local = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string()));
+    local.join("FleasionNT").join("configs")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CleanupStats {
     pub cache_mb: f64,
@@ -136,8 +155,14 @@ fn shader_cache_dirs() -> Vec<PathBuf> {
 }
 
 pub fn measure_cleanup_stats() -> CleanupStats {
+    let storage_db_bytes: u64 = roblox_storage_db_files()
+        .iter()
+        .map(|p| dir_size_bytes(p))
+        .sum();
     let cache_bytes = dir_size_bytes(&roblox_temp_dir())
-        .saturating_add(dir_size_bytes(&roblox_downloads_dir()));
+        .saturating_add(dir_size_bytes(&roblox_downloads_dir()))
+        .saturating_add(dir_size_bytes(&roblox_root_dir().join("http")))
+        .saturating_add(storage_db_bytes);
     let shader_bytes: u64 = shader_cache_dirs()
         .iter()
         .map(|d| dir_size_bytes(d))
@@ -178,8 +203,23 @@ fn remove_dir_contents(dir: &Path) -> (usize, u64) {
 pub fn clear_roblox_cache() -> String {
     let (c1, b1) = remove_dir_contents(&roblox_temp_dir());
     let (c2, b2) = remove_dir_contents(&roblox_downloads_dir());
-    let mb = (b1 + b2) as f64 / (1024.0 * 1024.0);
-    format!("Cleared {} cached items ({:.1} MB freed).", c1 + c2, mb)
+    let (c3, b3) = remove_dir_contents(&roblox_root_dir().join("http"));
+    let mut db_count = 0usize;
+    let mut db_bytes = 0u64;
+    for db_file in roblox_storage_db_files() {
+        if db_file.is_file() {
+            let sz = dir_size_bytes(&db_file);
+            if fs::remove_file(&db_file).is_ok() {
+                db_count += 1;
+                db_bytes = db_bytes.saturating_add(sz);
+            }
+        }
+    }
+    let total_count = c1 + c2 + c3 + db_count;
+    let mb = (b1 + b2 + b3 + db_bytes) as f64 / (1024.0 * 1024.0);
+    format!(
+        "Cleared {total_count} cached items incl. rbx-storage.db ({mb:.1} MB freed)."
+    )
 }
 
 pub fn clear_shader_caches() -> String {

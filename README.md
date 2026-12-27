@@ -9,13 +9,13 @@ It implements the legitimate optimization, customization, and quality-of-life fe
 ## Features
 
 - **Fast Flags & Binary Flag Scanner**
-  - Scans your installed `RobloxPlayerBeta.exe` (and merges Roblox's public `PCDesktopClient` allowlist) to validate every flag and strip unavailable flags automatically.
-  - Inline-editable Fast Flag Editor with search, Preset Flags catalog, Copy All, Import JSON, and Export JSON.
+  - Scans your installed `RobloxPlayerBeta.exe` (including `FFlag`/`DFFlag`/`FInt`/`DFInt`/`FFloat`/`DFFloat`/`FString`/`FLog`) and merges Roblox's public `PCDesktopClient` allowlist.
+  - Inline-editable Fast Flag Editor with live **Scanned Flags Browser**, unprefixed name resolution, 1-click **Purge Unavailable**, Preset Flags catalog, Copy All, Import/Export JSON, and live **Unapplied Changes** indicator.
   - One-click controls for Rendering Mode (Direct3D 11 / 10 / Vulkan / OpenGL), MSAA, Texture Quality, DPI Scaling, Gray Sky, Pause Voxelizer, Disable Grass, Override Graphics Quality, Mesh Details, FPS Cap / Uncapper (`Find` unlocks beyond 240), Show FPS, Apply Rate, and Reset Defaults.
-- **Fast Flags Safe**
+- **Fast Flags Safe & Fleasion Companion Integration**
   - **GPU Profile Optimizer** (auto-detects your GPU and applies safe client-side flags + Windows DirectX High-Performance GPU preference).
   - **Universal Fast Flags** (`Off`, `Extreme`, `No Render`, `No Textures` with automatic reversible material backups + `Keep Body` options) — works on NVIDIA, AMD, Intel, and iGPUs.
-  - **Standalone Flags**: No Animations, No Sounds (reversible backup), and Blox Fruits optimization presets (`Clear Control Room`, `Remove Skull Guitar X`, `Remove Race Accessories`, `Remove Accessories`).
+  - **Standalone Flags**: No Animations, No Sounds (reversible backup), Blox Fruits LOD/effect reduction presets (`Clear Control Room`, `Reduce Skull Guitar X`, `Reduce Race Accessories`, `Reduce Accessories Overhead`), plus 1-click **Export FastFlags to Fleasion** (`%LocalAppData%\FleasionNT\FastFlagProfiles\Gorostrap.json`).
 - **System Optimizer (Optimization Bootstrapper Extras)**
   - Process Priority (`Normal` / `Above Normal` / `High`), EcoQoS Power Throttling disable, Force Discrete GPU, Disable Fullscreen Optimizations, automatic High-Performance Power Plan (restored on exit), Roblox Telemetry Disable flags, Periodic RAM Trimmer (`K32EmptyWorkingSet`), Orphaned Crash Handler Sweeper, live RAM/Roblox telemetry, and a Roblox endpoint TCP Ping Checker.
 - **In-Game Settings (`GlobalBasicSettings_13.xml`)**
