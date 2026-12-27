@@ -6,6 +6,16 @@ It implements the legitimate optimization, customization, and quality-of-life fe
 
 ---
 
+## How to Download (Super Simple — No Coding!)
+
+1. Click **Releases** on the right side of this GitHub page (or go to [Releases](https://github.com/froggorosei/gorostrap/releases)).
+2. Under **Assets**, click **`gorostrap.exe`** (or **`gorostrap-windows-x64.zip`** and unzip it).
+3. Double-click **`gorostrap.exe`** to run it!
+
+> **Important:** Do **not** click the green **`<> Code` → `Download ZIP`** button or **`Source code (zip)`** — those only contain the raw Rust source code, not the ready-to-run `.exe` app!
+
+---
+
 ## Features
 
 - **Fast Flags & Binary Flag Scanner**
