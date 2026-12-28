@@ -633,9 +633,10 @@ impl Default for ThemeColors {
     }
 }
 
-/// Exact 1-click theme presets matching Froststrap-RS.
+/// Exact 1-click theme presets matching Froststrap (Fluent Dark) + Froststrap-RS neon themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemePreset {
+    FroststrapFluent,
     PitchBlackNeon,
     MidnightCyan,
     CrimsonEsports,
@@ -646,6 +647,7 @@ pub enum ThemePreset {
 
 impl ThemePreset {
     pub const ALL: &'static [Self] = &[
+        Self::FroststrapFluent,
         Self::PitchBlackNeon,
         Self::MidnightCyan,
         Self::CrimsonEsports,
@@ -656,6 +658,7 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::FroststrapFluent => "Froststrap Fluent",
             Self::PitchBlackNeon => "Pitch-Black Neon",
             Self::MidnightCyan => "Midnight Cyan",
             Self::CrimsonEsports => "Crimson Esports",
@@ -667,6 +670,17 @@ impl ThemePreset {
 
     pub fn colors(self) -> ThemeColors {
         match self {
+            Self::FroststrapFluent => ThemeColors {
+                canvas_hex: "#202020".to_string(),
+                panel_hex: "#2B2B2B".to_string(),
+                border_hex: "#383838".to_string(),
+                text_hex: "#FFFFFF".to_string(),
+                muted_text_hex: "#A6A6A6".to_string(),
+                accent_green_hex: "#D4D4D8".to_string(),
+                accent_emerald_hex: "#A1A1AA".to_string(),
+                button_dark_text_hex: "#141414".to_string(),
+                danger_crimson_hex: "#EF4444".to_string(),
+            },
             Self::PitchBlackNeon => ThemeColors {
                 canvas_hex: "#09090B".to_string(),
                 panel_hex: "#121215".to_string(),

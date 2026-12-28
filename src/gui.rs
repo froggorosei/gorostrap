@@ -670,37 +670,40 @@ fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(15, 12))
 }
 
-/// Exact Froststrap-RS `green_button`.
+/// Primary highlighted action button (32px Froststrap height).
 fn accent_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text).color(p.accent_text).strong().size(12.5))
             .fill(p.accent)
             .stroke(Stroke::new(1.0_f32, p.emerald))
-            .corner_radius(CornerRadius::same(5)),
+            .corner_radius(CornerRadius::same(5))
+            .min_size(Vec2::new(62.0, 32.0)),
     )
 }
 
-/// Exact Froststrap-RS `subtle_button`.
+/// Secondary action button (32px Froststrap height).
 fn subtle_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(p.text).size(12.0))
+        egui::Button::new(RichText::new(text).color(p.text).size(12.5))
             .fill(p.panel_elevated)
             .stroke(Stroke::new(1.0_f32, p.border))
-            .corner_radius(CornerRadius::same(5)),
+            .corner_radius(CornerRadius::same(5))
+            .min_size(Vec2::new(58.0, 32.0)),
     )
 }
 
-/// Exact Froststrap-RS `crimson_button`.
+/// Destructive action button (32px Froststrap height).
 fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(12.5))
             .fill(p.danger)
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(185, 28, 28)))
-            .corner_radius(CornerRadius::same(5)),
+            .corner_radius(CornerRadius::same(5))
+            .min_size(Vec2::new(58.0, 32.0)),
     )
 }
 
@@ -768,11 +771,11 @@ fn styled_dropdown<T: Copy + PartialEq>(
         Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 40))
     };
 
-    let trigger = egui::Button::new(RichText::new(trigger_text).color(p.text).size(12.0))
+    let trigger = egui::Button::new(RichText::new(trigger_text).color(p.text).size(12.5))
         .fill(trigger_fill)
         .stroke(trigger_stroke)
-        .corner_radius(CornerRadius::same(7))
-        .min_size(Vec2::new(min_width, 26.0));
+        .corner_radius(CornerRadius::same(5))
+        .min_size(Vec2::new(min_width, 32.0));
 
     let response = ui.add(trigger);
     if response.clicked() {
@@ -863,7 +866,7 @@ fn styled_dropdown<T: Copy + PartialEq>(
     changed
 }
 
-/// Clean full-width settings row (title + description on left, Froststrap pill slider on right).
+/// Clean full-width Froststrap-proportioned settings row (~60px rhythm, 40x20 toggle on right).
 fn setting_toggle_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -872,11 +875,11 @@ fn setting_toggle_row(
     value: &mut bool,
 ) -> bool {
     let mut changed = false;
-    ui.add_space(3.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.set_max_width((ui.available_width() - 64.0).max(160.0));
-            ui.label(RichText::new(title).color(p.text).strong().size(13.0));
+            ui.set_max_width((ui.available_width() - 68.0).max(180.0));
+            ui.label(RichText::new(title).color(p.text).strong().size(13.5));
             if !desc.is_empty() {
                 ui.label(RichText::new(desc).color(p.muted).size(11.5));
             }
@@ -887,11 +890,11 @@ fn setting_toggle_row(
             }
         });
     });
-    ui.add_space(3.0);
+    ui.add_space(6.0);
     changed
 }
 
-/// Clean full-width settings row with Froststrap's exact `styled_dropdown` on the right.
+/// Clean full-width Froststrap-proportioned settings row with 172x32 styled dropdown on right.
 fn setting_dropdown_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -902,22 +905,22 @@ fn setting_dropdown_row<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    ui.add_space(3.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.set_max_width((ui.available_width() - 224.0).max(160.0));
-            ui.label(RichText::new(title).color(p.text).strong().size(13.0));
+            ui.set_max_width((ui.available_width() - 210.0).max(180.0));
+            ui.label(RichText::new(title).color(p.text).strong().size(13.5));
             if !desc.is_empty() {
                 ui.label(RichText::new(desc).color(p.muted).size(11.5));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if styled_dropdown(ui, p, id, current, options, 198.0) {
+            if styled_dropdown(ui, p, id, current, options, 174.0) {
                 changed = true;
             }
         });
     });
-    ui.add_space(3.0);
+    ui.add_space(6.0);
     changed
 }
 
@@ -925,23 +928,18 @@ fn info_callout(ui: &mut egui::Ui, p: &Palette, title: &str, body: &str) {
     Frame::new()
         .fill(p.accent_soft)
         .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 9))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.label(RichText::new(title).color(p.accent).strong().size(12.0));
+            ui.label(RichText::new(title).color(p.accent).strong().size(12.5));
             ui.label(RichText::new(body).color(p.text).size(11.5));
         });
 }
 
 fn section_heading(ui: &mut egui::Ui, p: &Palette, title: &str) {
+    ui.add_space(16.0);
+    ui.label(RichText::new(title).color(p.text).strong().size(16.0));
     ui.add_space(6.0);
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .color(p.accent)
-            .strong()
-            .size(11.0),
-    );
-    ui.add_space(4.0);
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
@@ -985,9 +983,9 @@ impl eframe::App for GorostrapApp {
         // 2. Persistent Bottom Bar (Found status + Launch Private Server + Launch + Close)
         self.render_bottom_bar(ctx, &p);
 
-        // 3. Central Main Panel
+        // 3. Central Main Panel (Froststrap exact ~26px horizontal padding & 26px page title)
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(20, 16)))
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(26, 18)))
             .show(ctx, |ui| {
                 // Header strip
                 ui.horizontal(|ui| {
@@ -996,7 +994,7 @@ impl eframe::App for GorostrapApp {
                             RichText::new(self.active_tab.title())
                                 .color(p.text)
                                 .strong()
-                                .size(22.0),
+                                .size(26.0),
                         );
                         ui.label(
                             RichText::new(self.active_tab.subtitle())
@@ -1080,209 +1078,129 @@ impl eframe::App for GorostrapApp {
 
 impl GorostrapApp {
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &Palette) {
+        // Exact Froststrap 220px NavigationView pane: 8 top items + spacer + 3 bottom-anchored items,
+        // 36px row height, 4px spacing, left-aligned icon+label, 3x16px vertical left accent bar.
         egui::SidePanel::left("gorostrap_sidebar")
             .resizable(false)
-            .exact_width(225.0)
+            .exact_width(220.0)
             .frame(
                 Frame::new()
                     .fill(p.sidebar_bg)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(12, 14)),
+                    .inner_margin(Margin::symmetric(8, 12)),
             )
             .show(ctx, |ui| {
-                // Exact Froststrap-RS Brand Header
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(10.0, 28.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(3), p.accent);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("GOROSTRAP")
-                                .color(p.text)
-                                .strong()
-                                .size(16.0),
-                        );
-                        ui.label(
-                            RichText::new("OPTIMIZATION EDITION")
-                                .color(p.accent)
-                                .monospace()
-                                .size(10.0),
-                        );
-                    });
-                });
-
-                ui.add_space(14.0);
-                ui.separator();
-                ui.add_space(10.0);
-
-                // Exact Froststrap-RS Grouped Sidebar Buttons
-                let nav_groups: &[(&str, &[(SidebarTab, &str)])] = &[
-                    (
-                        "PERFORMANCE",
-                        &[
-                            (SidebarTab::FastFlags, "⚡ Fast Flags"),
-                            (SidebarTab::FastFlagsSafe, "🛡 Fast Flags Safe"),
-                            (SidebarTab::Optimizer, "🚀 System Optimizer"),
-                        ],
-                    ),
-                    (
-                        "CLIENT & MODS",
-                        &[
-                            (SidebarTab::InGameSettings, "🎛 In-Game Settings"),
-                            (SidebarTab::Mods, "🧱 Mods & Cursors"),
-                            (SidebarTab::CustomMods, "📦 Custom Mods"),
-                        ],
-                    ),
-                    (
-                        "ACCOUNTS & SERVERS",
-                        &[
-                            (SidebarTab::Accounts, "👥 Accounts"),
-                            (SidebarTab::PrivateServers, "🔒 Private Servers"),
-                        ],
-                    ),
-                    (
-                        "SYSTEM",
-                        &[
-                            (SidebarTab::Cleanup, "🧹 Cleanup"),
-                            (SidebarTab::Hardware, "🖥 Hardware Specs"),
-                            (SidebarTab::Settings, "🎨 Themes & Settings"),
-                        ],
-                    ),
+                let top_items: &[(SidebarTab, &str, &str)] = &[
+                    (SidebarTab::FastFlags, "⚡", "FastFlag Settings"),
+                    (SidebarTab::FastFlagsSafe, "🛡", "FastFlags Safe"),
+                    (SidebarTab::Optimizer, "🚀", "System Optimizer"),
+                    (SidebarTab::InGameSettings, "🎛", "In-Game Settings"),
+                    (SidebarTab::Mods, "🧱", "Mods"),
+                    (SidebarTab::CustomMods, "📦", "Custom Mods"),
+                    (SidebarTab::PrivateServers, "🔒", "Private Servers"),
+                    (SidebarTab::Cleanup, "🧹", "Cleanup"),
+                ];
+                let bottom_items: &[(SidebarTab, &str, &str)] = &[
+                    (SidebarTab::Accounts, "👥", "Account Manager"),
+                    (SidebarTab::Hardware, "🖥", "Hardware Specs"),
+                    (SidebarTab::Settings, "⚙", "Settings"),
                 ];
 
-                let [ar, ag, ab, _] = p.accent.to_array();
-                ScrollArea::vertical()
-                    .id_salt("sidebar_nav_scroll")
-                    .max_height((ui.available_height() - 140.0).max(200.0))
-                    .show(ui, |ui| {
-                        for (g_idx, (group_title, items)) in nav_groups.iter().enumerate() {
-                            if g_idx > 0 {
-                                ui.add_space(7.0);
-                            }
-                            ui.label(
-                                RichText::new(*group_title)
-                                    .color(p.muted)
-                                    .strong()
-                                    .size(9.5),
-                            );
-                            ui.add_space(3.0);
-                            for &(tab, label) in *items {
-                                let selected = self.active_tab == tab;
-                                let fill = if selected {
-                                    Color32::from_rgba_unmultiplied(ar, ag, ab, 22)
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                let stroke = if selected {
-                                    Stroke::new(1.0_f32, p.accent)
-                                } else {
-                                    Stroke::NONE
-                                };
-                                let text_color = if selected { p.accent } else { p.text };
-
-                                let btn = egui::Button::new(
-                                    RichText::new(label).color(text_color).size(12.2).strong(),
-                                )
-                                .min_size(Vec2::new(ui.available_width(), 29.0))
-                                .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(CornerRadius::same(6));
-
-                                if ui.add(btn).clicked() {
-                                    self.active_tab = tab;
-                                    if tab != SidebarTab::FastFlags {
-                                        self.ff_editor_open = false;
-                                    }
-                                    if tab == SidebarTab::Cleanup {
-                                        self.cleanup_stats = measure_cleanup_stats();
-                                    } else if tab == SidebarTab::CustomMods {
-                                        self.user_preset_files = list_user_preset_files();
-                                    }
-                                }
-                                ui.add_space(2.5);
-                            }
-                        }
-                    });
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                // Exact Froststrap-RS Compact Status Card in Sidebar
-                Frame::new()
-                    .fill(p.panel)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("BOOTSTRAPPER STATUS")
-                                .color(p.muted)
-                                .size(10.0)
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        if self.installed_roblox.is_some() {
-                            ui.label(
-                                RichText::new("● Roblox: FOUND")
-                                    .color(p.accent)
-                                    .monospace()
-                                    .size(11.0),
-                            );
+                let draw_nav_item = |ui: &mut egui::Ui,
+                                     active_tab: SidebarTab,
+                                     tab: SidebarTab,
+                                     icon: &str,
+                                     label: &str|
+                 -> bool {
+                    let selected = active_tab == tab;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 36.0),
+                        egui::Sense::click(),
+                    );
+                    if ui.is_rect_visible(rect) {
+                        let fill = if selected {
+                            p.panel_elevated
+                        } else if resp.hovered() {
+                            p.panel
                         } else {
-                            ui.label(
-                                RichText::new("⚠ Roblox: NOT FOUND")
-                                    .color(p.danger)
-                                    .monospace()
-                                    .strong()
-                                    .size(11.0),
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                        if selected {
+                            let indicator = egui::Rect::from_min_size(
+                                egui::pos2(rect.left() + 2.0, rect.center().y - 8.0),
+                                Vec2::new(3.0, 16.0),
                             );
+                            ui.painter()
+                                .rect_filled(indicator, CornerRadius::same(2), p.accent);
                         }
-                        ui.label(
-                            RichText::new(format!(
-                                "● Running: {} ({:.0} MB)",
-                                self.live_perf.roblox_count, self.live_perf.roblox_total_mb
-                            ))
-                            .color(if self.live_perf.roblox_count > 0 {
-                                p.accent
-                            } else {
-                                p.muted
-                            })
-                            .monospace()
-                            .size(10.5),
+                        let col = if selected { p.text } else { p.muted.lerp_to_gamma(p.text, 0.55) };
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 14.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            icon,
+                            FontId::proportional(14.0),
+                            if selected { p.accent } else { col },
                         );
-                        ui.label(
-                            RichText::new(format!(
-                                "● RAM: {}% ({:.1} GB free)",
-                                self.live_perf.ram_used_pct, self.live_perf.ram_avail_gb
-                            ))
-                            .color(p.muted)
-                            .monospace()
-                            .size(10.5),
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 38.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(13.0),
+                            col,
                         );
-                        ui.label(
-                            RichText::new(format!(
-                                "v{} • MIT Open Source",
-                                env!("CARGO_PKG_VERSION")
-                            ))
-                            .color(p.muted)
-                            .size(10.0),
-                        );
-                    });
+                    }
+                    ui.add_space(3.0);
+                    resp.clicked()
+                };
+
+                let mut clicked_tab: Option<SidebarTab> = None;
+
+                // Top 8 navigation items
+                for &(tab, icon, label) in top_items {
+                    if draw_nav_item(ui, self.active_tab, tab, icon, label) {
+                        clicked_tab = Some(tab);
+                    }
+                }
+
+                // Bottom-anchored utility items (Account Manager, Hardware Specs, Settings)
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    for &(tab, icon, label) in bottom_items.iter().rev() {
+                        if draw_nav_item(ui, self.active_tab, tab, icon, label) {
+                            clicked_tab = Some(tab);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                });
+
+                if let Some(tab) = clicked_tab {
+                    self.active_tab = tab;
+                    if tab != SidebarTab::FastFlags {
+                        self.ff_editor_open = false;
+                    }
+                    if tab == SidebarTab::Cleanup {
+                        self.cleanup_stats = measure_cleanup_stats();
+                    } else if tab == SidebarTab::CustomMods {
+                        self.user_preset_files = list_user_preset_files();
+                    }
+                }
             });
     }
 
     fn render_bottom_bar(&mut self, ctx: &egui::Context, p: &Palette) {
+        // Exact Froststrap 52px bottom action bar with 32px uniform buttons & 6px gaps
         egui::TopBottomPanel::bottom("gorostrap_bottom_bar")
-            .exact_height(56.0)
+            .exact_height(52.0)
             .frame(
                 Frame::new()
                     .fill(p.panel)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(16, 10)),
+                    .inner_margin(Margin::symmetric(14, 10)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.horizontal_centered(|ui| {
                     // Left: Found badge + live status message
                     if let Some((ref ver, _)) = self.installed_roblox {
@@ -1313,7 +1231,7 @@ impl GorostrapApp {
                             .truncate(),
                     );
 
-                    // Right: Close | Launch | Launch Private Server
+                    // Right: Froststrap-style bottom buttons (Close | Save | Save and Launch | Private Server | Clear Cache)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if subtle_button(ui, p, "Close").clicked() {
                             if self.cfg.settings.close_to_tray {
@@ -1325,8 +1243,16 @@ impl GorostrapApp {
                             }
                         }
 
+                        if subtle_button(ui, p, "Save").clicked() {
+                            self.apply_all_now();
+                        }
+
                         let launching = self.busy_launching.load(Ordering::Relaxed);
-                        let launch_lbl = if launching { "Launching..." } else { "Launch" };
+                        let launch_lbl = if launching {
+                            "Launching..."
+                        } else {
+                            "Save and Launch"
+                        };
                         if ui
                             .add_enabled(
                                 !launching,
@@ -1334,11 +1260,12 @@ impl GorostrapApp {
                                     RichText::new(launch_lbl)
                                         .color(p.accent_text)
                                         .strong()
-                                        .size(13.0),
+                                        .size(12.5),
                                 )
                                 .fill(p.accent)
-                                .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(98.0, 32.0)),
+                                .stroke(Stroke::new(1.0_f32, p.emerald))
+                                .corner_radius(CornerRadius::same(5))
+                                .min_size(Vec2::new(118.0, 32.0)),
                             )
                             .clicked()
                         {
@@ -1352,14 +1279,14 @@ impl GorostrapApp {
                             .cloned();
                         let ps_label = match &active_ps {
                             Some(s) => {
-                                let short: String = s.name.chars().take(16).collect();
-                                if s.name.chars().count() > 16 {
-                                    format!("Private Server ({short}…)")
+                                let short: String = s.name.chars().take(14).collect();
+                                if s.name.chars().count() > 14 {
+                                    format!("PS ({short}…)")
                                 } else {
-                                    format!("Private Server ({short})")
+                                    format!("PS ({short})")
                                 }
                             }
-                            None => "Launch Private Server".to_string(),
+                            None => "Private Server".to_string(),
                         };
                         if ui
                             .add_enabled(
@@ -1367,8 +1294,8 @@ impl GorostrapApp {
                                 egui::Button::new(RichText::new(ps_label).color(p.text).size(12.0))
                                     .fill(p.panel_elevated)
                                     .stroke(Stroke::new(1.0_f32, p.border))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(Vec2::new(148.0, 32.0)),
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(Vec2::new(110.0, 32.0)),
                             )
                             .on_disabled_hover_text(
                                 "Toggle a server ON in the Private Servers tab to enable quick launch.",
@@ -1387,8 +1314,8 @@ impl GorostrapApp {
                                 )
                                 .fill(p.panel_elevated)
                                 .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(86.0, 32.0)),
+                                .corner_radius(CornerRadius::same(5))
+                                .min_size(Vec2::new(82.0, 32.0)),
                             )
                             .on_hover_text(
                                 "Clears Roblox cache & rbx-storage.db (recommended after toggling mods or flags).",

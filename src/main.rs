@@ -63,9 +63,9 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Gorostrap v{} — Open-Source Roblox Optimizer", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([1080.0, 700.0])
-            .with_min_inner_size([880.0, 560.0])
+            .with_title("Gorostrap Settings")
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([900.0, 580.0])
             .with_icon(Arc::new(egui::IconData {
                 rgba,
                 width: w,
