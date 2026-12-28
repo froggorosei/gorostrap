@@ -229,8 +229,14 @@ pub fn detect_hardware_specs() -> HardwareSpecs {
         });
     }
 
-    // 7. OS Build
-    let os_name = read_hklm_string(
+    // 7. OS Version & Build (prefers Win32_OperatingSystem.Caption and fixes Microsoft's
+    // legacy registry quirk where `ProductName` stays "Windows 10 ..." on Windows 11 builds >= 22000)
+    let cim_caption = run_hidden_powershell(
+        "(Get-CimInstance Win32_OperatingSystem).Caption",
+    )
+    .into_iter()
+    .next();
+    let reg_product = read_hklm_string(
         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
         "ProductName",
     )
@@ -240,13 +246,14 @@ pub fn detect_hardware_specs() -> HardwareSpecs {
         "CurrentBuildNumber",
     )
     .unwrap_or_default();
+    let display_ver = read_hklm_string(
+        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+        "DisplayVersion",
+    )
+    .unwrap_or_default();
     rows.push(HardwareRow {
         label: "Operating System".to_string(),
-        value: if os_build.is_empty() {
-            os_name
-        } else {
-            format!("{os_name} (Build {os_build})")
-        },
+        value: format_os_display(&reg_product, &os_build, &display_ver, cim_caption.as_deref()),
         revealed: false,
     });
 
@@ -254,5 +261,66 @@ pub fn detect_hardware_specs() -> HardwareSpecs {
         rows,
         primary_gpu_name: primary_gpu,
         is_nvidia_gpu: is_nvidia,
+    }
+}
+
+/// Formats an accurate Windows OS string, preferring `Win32_OperatingSystem.Caption` when
+/// available and correcting the Windows 11 registry quirk (`ProductName` reporting "Windows 10"
+/// on builds `>= 22000`).
+pub fn format_os_display(
+    reg_product_name: &str,
+    build_number: &str,
+    display_version: &str,
+    cim_caption: Option<&str>,
+) -> String {
+    let build_num: u32 = build_number.trim().parse().unwrap_or(0);
+    let base_name = cim_caption
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("Microsoft ").unwrap_or(s).to_string())
+        .unwrap_or_else(|| {
+            let trimmed = reg_product_name.trim();
+            if build_num >= 22000 && trimmed.contains("Windows 10") {
+                trimmed.replacen("Windows 10", "Windows 11", 1)
+            } else if trimmed.is_empty() {
+                "Windows".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        });
+
+    let dv = display_version.trim();
+    let bld = build_number.trim();
+    match (dv.is_empty(), bld.is_empty()) {
+        (false, false) => format!("{base_name} {dv} (Build {bld})"),
+        (false, true) => format!("{base_name} {dv}"),
+        (true, false) => format!("{base_name} (Build {bld})"),
+        (true, true) => base_name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixes_windows_11_registry_product_name_quirk() {
+        assert_eq!(
+            format_os_display("Windows 10 Pro", "26300", "26H2", None),
+            "Windows 11 Pro 26H2 (Build 26300)"
+        );
+        assert_eq!(
+            format_os_display(
+                "Windows 10 Pro",
+                "26300",
+                "26H2",
+                Some("Microsoft Windows 11 Home")
+            ),
+            "Windows 11 Home 26H2 (Build 26300)"
+        );
+        assert_eq!(
+            format_os_display("Windows 10 Home", "19045", "22H2", None),
+            "Windows 10 Home 22H2 (Build 19045)"
+        );
     }
 }
