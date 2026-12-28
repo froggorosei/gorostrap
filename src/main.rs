@@ -79,7 +79,31 @@ fn main() {
     let _ = eframe::run_native(
         "Gorostrap",
         options,
-        Box::new(move |_cc| Ok(Box::new(GorostrapApp::new(cfg)))),
+        Box::new(move |cc| {
+            // Load native Windows Segoe UI font for authentic Froststrap / Win11 typography
+            let mut fonts = egui::FontDefinitions::default();
+            if let Ok(segoe_bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+                fonts.font_data.insert(
+                    "segoe_ui".to_owned(),
+                    Arc::new(egui::FontData::from_owned(segoe_bytes)),
+                );
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    fam.insert(0, "segoe_ui".to_owned());
+                }
+            }
+            if let Ok(consola_bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+                fonts.font_data.insert(
+                    "consolas".to_owned(),
+                    Arc::new(egui::FontData::from_owned(consola_bytes)),
+                );
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                    fam.insert(0, "consolas".to_owned());
+                }
+            }
+            cc.egui_ctx.set_fonts(fonts);
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            Ok(Box::new(GorostrapApp::new(cfg)))
+        }),
     );
 
     // Clean, deterministic shutdown guarantees

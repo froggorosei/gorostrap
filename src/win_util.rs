@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -25,9 +28,10 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyIcon, DestroyIcon, EnumWindows, GetIconInfo, GetWindowThreadProcessId, IsWindowVisible,
-    LoadCursorW, LoadImageW, SendMessageTimeoutW, ShowWindow, HICON, ICONINFO, ICON_BIG,
-    ICON_SMALL, ICON_SMALL2, IDC_ARROW, IMAGE_ICON, LR_LOADFROMFILE, SMTO_ABORTIFHUNG, SW_HIDE,
-    SW_RESTORE, SW_SHOW, WM_SETICON,
+    LoadCursorW, LoadImageW, SendMessageTimeoutW, SetWindowPos, ShowWindow, HICON, ICONINFO,
+    ICON_BIG, ICON_SMALL, ICON_SMALL2, IDC_ARROW, IMAGE_ICON, LR_LOADFROMFILE, SMTO_ABORTIFHUNG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+    SW_SHOW, WM_SETICON,
 };
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -314,6 +318,44 @@ pub fn apply_window_icon_to_pid(pid: u32, ico_path: &Path) -> usize {
         }
     }
     applied
+}
+
+/// Applies Windows 11 dark title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and matches the
+/// caption bar color (`DWMWA_CAPTION_COLOR`, COLORREF `0x00BBGGRR`) to Gorostrap's theme canvas.
+pub fn apply_dark_title_bar(rgb: [u8; 3]) -> bool {
+    let hwnds = find_windows_for_pid(std::process::id());
+    if hwnds.is_empty() {
+        return false;
+    }
+    let dark: i32 = 1;
+    let colorref: u32 = (rgb[0] as u32) | ((rgb[1] as u32) << 8) | ((rgb[2] as u32) << 16);
+    for raw in hwnds {
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &colorref as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+    true
 }
 
 /// Hides or shows Gorostrap's own window (used for Hide to Tray / Close to Tray).

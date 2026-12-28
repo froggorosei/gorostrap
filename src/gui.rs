@@ -14,8 +14,8 @@ use crate::config::{
     ThemeColors, ThemePreset, UniversalSafeMode,
 };
 use crate::fastflags::{
-    apply_fastflags_to_roblox, clear_fastflags_on_disk, compile_effective_flags,
-    export_flags_json, export_fleasion_fflag_profile, import_flags_json, import_user_preset_file,
+    apply_fastflags_to_roblox, clear_fastflags_on_disk, export_flags_json,
+    export_fleasion_fflag_profile, import_flags_json, import_user_preset_file,
     list_user_preset_files, preset_flags_catalog, resolve_fastflag_key, scan_flags_with_cdn_merge,
     ScannedFlagsCache,
 };
@@ -41,7 +41,8 @@ use crate::roblox::{
 };
 use crate::tray::{TrayEvent, TrayService};
 use crate::win_util::{
-    open_folder_in_explorer, pick_open_file, pick_save_file, set_own_window_visible,
+    apply_dark_title_bar, open_folder_in_explorer, pick_open_file, pick_save_file,
+    set_own_window_visible,
 };
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit,
@@ -80,24 +81,32 @@ impl Palette {
             let [r, g, b] = parse_hex_rgb(hex, fb);
             Color32::from_rgb(r, g, b)
         };
-        let accent = c(&cfg.settings.theme.accent_green_hex, [0, 230, 118]);
-        let emerald = c(&cfg.settings.theme.accent_emerald_hex, [16, 185, 129]);
+        let bg = c(&cfg.settings.theme.canvas_hex, [32, 32, 32]);
+        let panel = c(&cfg.settings.theme.panel_hex, [43, 43, 43]);
+        let accent = c(&cfg.settings.theme.accent_green_hex, [220, 220, 220]);
+        let emerald = c(&cfg.settings.theme.accent_emerald_hex, [180, 180, 180]);
+        let [pr, pg, pb, _] = panel.to_array();
+        let panel_elevated = Color32::from_rgb(
+            pr.saturating_add(9),
+            pg.saturating_add(9),
+            pb.saturating_add(9),
+        );
         let [ar, ag, ab, _] = accent.to_array();
         Self {
-            bg: c(&cfg.settings.theme.canvas_hex, [9, 9, 11]),
-            sidebar_bg: Color32::from_rgb(11, 11, 13),
-            panel: c(&cfg.settings.theme.panel_hex, [18, 18, 21]),
-            panel_elevated: Color32::from_rgb(24, 26, 28),
-            border: c(&cfg.settings.theme.border_hex, [31, 36, 33]),
-            text: c(&cfg.settings.theme.text_hex, [243, 244, 246]),
-            muted: c(&cfg.settings.theme.muted_text_hex, [156, 163, 175]),
+            bg,
+            sidebar_bg: bg,
+            panel,
+            panel_elevated,
+            border: c(&cfg.settings.theme.border_hex, [54, 54, 54]),
+            text: c(&cfg.settings.theme.text_hex, [255, 255, 255]),
+            muted: c(&cfg.settings.theme.muted_text_hex, [166, 166, 166]),
             accent,
             emerald,
-            accent_soft: Color32::from_rgba_unmultiplied(ar, ag, ab, 22),
-            accent_text: c(&cfg.settings.theme.button_dark_text_hex, [5, 5, 5]),
+            accent_soft: Color32::from_rgba_unmultiplied(ar, ag, ab, 24),
+            accent_text: c(&cfg.settings.theme.button_dark_text_hex, [24, 24, 24]),
             danger: c(&cfg.settings.theme.danger_crimson_hex, [239, 68, 68]),
             warning: Color32::from_rgb(245, 158, 11),
-            success: accent,
+            success: Color32::from_rgb(52, 211, 153),
         }
     }
 }
@@ -120,16 +129,16 @@ enum SidebarTab {
 impl SidebarTab {
     fn title(self) -> &'static str {
         match self {
-            Self::FastFlags => "Fast Flags",
-            Self::FastFlagsSafe => "Fast Flags Safe",
+            Self::FastFlags => "FastFlag Settings",
+            Self::FastFlagsSafe => "FastFlags Safe",
             Self::Optimizer => "System Optimizer",
             Self::InGameSettings => "In-Game Settings",
             Self::Mods => "Mods",
             Self::CustomMods => "Custom Mods",
-            Self::Accounts => "Accounts",
+            Self::Accounts => "Account Manager",
             Self::PrivateServers => "Private Servers",
             Self::Cleanup => "Cleanup",
-            Self::Hardware => "Hardware",
+            Self::Hardware => "Hardware Specs",
             Self::Settings => "Settings",
         }
     }
@@ -223,6 +232,8 @@ pub struct GorostrapApp {
     new_close_prog_input: String,
     icon_preview_tex: Option<egui::TextureHandle>,
     icon_preview_dirty: bool,
+    sidebar_collapsed: bool,
+    dwm_caption_retries: u8,
     tray: Option<TrayService>,
     hidden_to_tray: bool,
     allow_real_close: bool,
@@ -353,6 +364,8 @@ impl GorostrapApp {
             new_close_prog_input: String::new(),
             icon_preview_tex: None,
             icon_preview_dirty: true,
+            sidebar_collapsed: false,
+            dwm_caption_retries: 0,
             tray,
             hidden_to_tray: false,
             allow_real_close: false,
@@ -413,23 +426,40 @@ impl GorostrapApp {
             t.danger_crimson_hex
         );
         if self.applied_theme_sig == sig {
+            if self.dwm_caption_retries < 4 {
+                let rgb = parse_hex_rgb(&t.canvas_hex, [32, 32, 32]);
+                if apply_dark_title_bar(rgb) {
+                    self.dwm_caption_retries += 1;
+                }
+            }
             return;
         }
         self.applied_theme_sig = sig;
         self.icon_preview_dirty = true;
+        self.dwm_caption_retries = 0;
+        let rgb = parse_hex_rgb(&t.canvas_hex, [32, 32, 32]);
+        if apply_dark_title_bar(rgb) {
+            self.dwm_caption_retries = 1;
+        }
 
-        // Exact Froststrap-RS apply_visuals() styling
+        // Seamless Windows 11 Fluent / Froststrap visuals matching active ThemeColors
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = None;
         visuals.panel_fill = p.bg;
         visuals.window_fill = p.panel;
-        visuals.extreme_bg_color = Color32::from_rgb(7, 7, 9);
-        visuals.faint_bg_color = Color32::from_rgb(15, 17, 18);
+        let [br, bg_c, bb, _] = p.bg.to_array();
+        visuals.extreme_bg_color = Color32::from_rgb(
+            br.saturating_sub(6),
+            bg_c.saturating_sub(6),
+            bb.saturating_sub(6),
+        );
+        visuals.faint_bg_color = p.panel;
         visuals.window_stroke = Stroke::new(1.0_f32, p.border);
+        visuals.window_corner_radius = CornerRadius::same(8);
         let [ar, ag, ab, _] = p.accent.to_array();
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(ar, ag, ab, 75);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(ar, ag, ab, 64);
         visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
+        visuals.text_cursor.stroke = Stroke::new(1.5_f32, p.text);
 
         visuals.widgets.noninteractive.bg_fill = p.panel;
         visuals.widgets.noninteractive.weak_bg_fill = p.panel;
@@ -440,16 +470,25 @@ impl GorostrapApp {
         visuals.widgets.inactive.weak_bg_fill = p.panel_elevated;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
+        visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
 
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 36, 30);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(26, 36, 30);
+        let [er, eg_c, eb, _] = p.panel_elevated.to_array();
+        let hover_fill = Color32::from_rgb(
+            er.saturating_add(8),
+            eg_c.saturating_add(8),
+            eb.saturating_add(8),
+        );
+        visuals.widgets.hovered.bg_fill = hover_fill;
+        visuals.widgets.hovered.weak_bg_fill = hover_fill;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.emerald);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, p.text);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
+        visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
 
         visuals.widgets.active.bg_fill = p.accent;
         visuals.widgets.active.weak_bg_fill = p.emerald;
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, p.text);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.2_f32, p.accent_text);
+        visuals.widgets.active.corner_radius = CornerRadius::same(5);
 
         visuals.slider_trailing_fill = true;
         ctx.set_visuals(visuals);
@@ -663,15 +702,189 @@ impl GorostrapApp {
 }
 
 // ============================================================================
-// Exact Froststrap-RS Styled UI Primitives (Buttons, Cards, Sliders, Dropdowns)
+// Vector Line Icon Painters (Zero Missing Unicode Glyphs — Crisp Win11 Fluent)
+// ============================================================================
+
+fn draw_chevron_v(painter: &egui::Painter, center: egui::Pos2, up: bool, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    let dy = if up { -2.2 } else { 2.2 };
+    let left = egui::pos2(center.x - 4.0, center.y - dy);
+    let tip = egui::pos2(center.x, center.y + dy);
+    let right = egui::pos2(center.x + 4.0, center.y - dy);
+    painter.line_segment([left, tip], s);
+    painter.line_segment([tip, right], s);
+}
+
+fn draw_chevron_right(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    let top = egui::pos2(center.x - 2.2, center.y - 4.2);
+    let tip = egui::pos2(center.x + 2.2, center.y);
+    let bot = egui::pos2(center.x - 2.2, center.y + 4.2);
+    painter.line_segment([top, tip], s);
+    painter.line_segment([tip, bot], s);
+}
+
+fn draw_checkmark(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.6_f32, color);
+    let a = egui::pos2(center.x - 4.2, center.y + 0.2);
+    let b = egui::pos2(center.x - 1.2, center.y + 3.4);
+    let c = egui::pos2(center.x + 4.5, center.y - 3.2);
+    painter.line_segment([a, b], s);
+    painter.line_segment([b, c], s);
+}
+
+fn draw_hamburger(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    for dy in [-4.0_f32, 0.0, 4.0] {
+        painter.line_segment(
+            [
+                egui::pos2(center.x - 6.5, center.y + dy),
+                egui::pos2(center.x + 6.5, center.y + dy),
+            ],
+            s,
+        );
+    }
+}
+
+fn draw_edit_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    // Diagonal pencil + tiny nib matching Froststrap's FastFlag Editor icon
+    painter.line_segment([egui::pos2(c.x - 5.0, c.y + 5.0), egui::pos2(c.x + 4.0, c.y - 4.0)], s);
+    painter.line_segment([egui::pos2(c.x - 2.0, c.y + 6.0), egui::pos2(c.x + 6.0, c.y - 2.0)], s);
+    painter.line_segment([egui::pos2(c.x + 4.0, c.y - 4.0), egui::pos2(c.x + 6.0, c.y - 2.0)], s);
+    painter.line_segment([egui::pos2(c.x - 5.0, c.y + 5.0), egui::pos2(c.x - 6.0, c.y + 6.5)], s);
+    painter.line_segment([egui::pos2(c.x - 6.0, c.y + 6.5), egui::pos2(c.x - 2.0, c.y + 6.0)], s);
+}
+
+fn draw_nav_icon(painter: &egui::Painter, tab: SidebarTab, c: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.25_f32, color);
+    match tab {
+        SidebarTab::FastFlags => {
+            // Flag on pole (matches Froststrap FastFlag Settings icon!)
+            painter.line_segment([egui::pos2(c.x - 4.5, c.y - 6.0), egui::pos2(c.x - 4.5, c.y + 6.0)], s);
+            let flag = egui::Rect::from_min_max(
+                egui::pos2(c.x - 4.5, c.y - 5.5),
+                egui::pos2(c.x + 5.0, c.y + 0.5),
+            );
+            painter.rect_stroke(flag, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        }
+        SidebarTab::FastFlagsSafe => {
+            // Shield outline
+            let pts = [
+                egui::pos2(c.x, c.y - 6.0),
+                egui::pos2(c.x + 5.2, c.y - 3.6),
+                egui::pos2(c.x + 4.5, c.y + 2.2),
+                egui::pos2(c.x, c.y + 6.2),
+                egui::pos2(c.x - 4.5, c.y + 2.2),
+                egui::pos2(c.x - 5.2, c.y - 3.6),
+                egui::pos2(c.x, c.y - 6.0),
+            ];
+            for w in pts.windows(2) {
+                painter.line_segment([w[0], w[1]], s);
+            }
+        }
+        SidebarTab::Optimizer => {
+            // Speedometer / Gauge arc + needle
+            painter.circle_stroke(egui::pos2(c.x, c.y + 0.5), 5.8, s);
+            painter.line_segment([egui::pos2(c.x, c.y + 1.0), egui::pos2(c.x + 3.2, c.y - 2.6)], s);
+            painter.circle_filled(egui::pos2(c.x, c.y + 1.0), 1.3, color);
+        }
+        SidebarTab::InGameSettings => {
+            // Sliders (3 horizontal lines with tiny ticks)
+            for (dy, tx) in [(-4.0_f32, -2.0_f32), (0.0, 2.5), (4.0, -1.0)] {
+                painter.line_segment([egui::pos2(c.x - 6.0, c.y + dy), egui::pos2(c.x + 6.0, c.y + dy)], s);
+                painter.circle_filled(egui::pos2(c.x + tx, c.y + dy), 1.8, color);
+            }
+        }
+        SidebarTab::Mods => {
+            // Wrench / Puzzle grid (2x2 clean Fluent blocks)
+            for (ox, oy) in [(-4.5_f32, -4.5_f32), (1.0, -4.5), (-4.5, 1.0), (1.0, 1.0)] {
+                let r = egui::Rect::from_min_size(egui::pos2(c.x + ox, c.y + oy), Vec2::splat(4.0));
+                painter.rect_stroke(r, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            }
+        }
+        SidebarTab::CustomMods => {
+            // Isometric cube / package box
+            let r = egui::Rect::from_center_size(c, Vec2::new(11.0, 10.0));
+            painter.rect_stroke(r, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x - 5.5, c.y - 1.5), egui::pos2(c.x + 5.5, c.y - 1.5)], s);
+            painter.line_segment([egui::pos2(c.x, c.y - 1.5), egui::pos2(c.x, c.y + 5.0)], s);
+        }
+        SidebarTab::PrivateServers => {
+            // Padlock
+            let body = egui::Rect::from_min_max(
+                egui::pos2(c.x - 4.8, c.y - 1.0),
+                egui::pos2(c.x + 4.8, c.y + 5.8),
+            );
+            painter.rect_stroke(body, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            let shackle = egui::Rect::from_min_max(
+                egui::pos2(c.x - 2.8, c.y - 5.5),
+                egui::pos2(c.x + 2.8, c.y - 1.0),
+            );
+            painter.rect_stroke(shackle, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+        }
+        SidebarTab::Cleanup => {
+            // Clean trash / bin icon
+            painter.line_segment([egui::pos2(c.x - 5.5, c.y - 3.8), egui::pos2(c.x + 5.5, c.y - 3.8)], s);
+            painter.line_segment([egui::pos2(c.x - 2.0, c.y - 5.8), egui::pos2(c.x + 2.0, c.y - 5.8)], s);
+            let bin = egui::Rect::from_min_max(
+                egui::pos2(c.x - 4.0, c.y - 3.8),
+                egui::pos2(c.x + 4.0, c.y + 5.8),
+            );
+            painter.rect_stroke(bin, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x - 1.3, c.y - 1.2), egui::pos2(c.x - 1.3, c.y + 3.4)], s);
+            painter.line_segment([egui::pos2(c.x + 1.3, c.y - 1.2), egui::pos2(c.x + 1.3, c.y + 3.4)], s);
+        }
+        SidebarTab::Accounts => {
+            // Person outline (matches Froststrap Account Manager icon!)
+            painter.circle_stroke(egui::pos2(c.x, c.y - 2.6), 2.8, s);
+            let shoulders = egui::Rect::from_min_max(
+                egui::pos2(c.x - 5.2, c.y + 1.8),
+                egui::pos2(c.x + 5.2, c.y + 6.0),
+            );
+            painter.rect_stroke(shoulders, CornerRadius::same(3), s, egui::StrokeKind::Middle);
+        }
+        SidebarTab::Hardware => {
+            // Monitor + stand
+            let screen = egui::Rect::from_min_max(
+                egui::pos2(c.x - 6.0, c.y - 5.0),
+                egui::pos2(c.x + 6.0, c.y + 2.5),
+            );
+            painter.rect_stroke(screen, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.line_segment([egui::pos2(c.x, c.y + 2.5), egui::pos2(c.x, c.y + 5.5)], s);
+            painter.line_segment([egui::pos2(c.x - 3.5, c.y + 5.5), egui::pos2(c.x + 3.5, c.y + 5.5)], s);
+        }
+        SidebarTab::Settings => {
+            // Gear ring + spokes (matches Froststrap Settings icon!)
+            painter.circle_stroke(c, 3.6, s);
+            painter.circle_filled(c, 1.3, color);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let a = egui::pos2(c.x + ang.cos() * 3.8, c.y + ang.sin() * 3.8);
+                let b = egui::pos2(c.x + ang.cos() * 5.8, c.y + ang.sin() * 5.8);
+                painter.line_segment([a, b], s);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Exact Froststrap / Win11 Fluent UI Primitives (CardControl, Toggle, Dropdown)
 // ============================================================================
 
 fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(15, 12))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(16, 13))
+}
+
+/// Renders one standalone Froststrap `CardControl` rectangle followed by a crisp 4px gap.
+fn setting_card<R>(ui: &mut egui::Ui, p: &Palette, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let out = card_frame(p).show(ui, add_contents).inner;
+    ui.add_space(4.0);
+    out
 }
 
 /// Primary highlighted action button (32px Froststrap height).
@@ -680,7 +893,7 @@ fn accent_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(p.accent_text).strong().size(12.5))
             .fill(p.accent)
             .stroke(Stroke::new(1.0_f32, p.emerald))
-            .corner_radius(CornerRadius::same(5))
+            .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(62.0, 32.0)),
     )
 }
@@ -691,7 +904,7 @@ fn subtle_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(p.text).size(12.5))
             .fill(p.panel_elevated)
             .stroke(Stroke::new(1.0_f32, p.border))
-            .corner_radius(CornerRadius::same(5))
+            .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(58.0, 32.0)),
     )
 }
@@ -702,12 +915,14 @@ fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
         egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(12.5))
             .fill(p.danger)
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(185, 28, 28)))
-            .corner_radius(CornerRadius::same(5))
+            .corner_radius(CornerRadius::same(4))
             .min_size(Vec2::new(58.0, 32.0)),
     )
 }
 
-/// Exact Froststrap-RS `toggle_slider` (40x20 animated pill switch).
+/// Exact WinUI 3 / Froststrap `ToggleSwitch` (40x20):
+/// - OFF: transparent/dark hollow pill with crisp 1.2px muted outline & light-gray left circle thumb
+/// - ON: solid accent track with dark right circle thumb
 fn toggle_switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
     let desired_size = Vec2::new(40.0, 20.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
@@ -720,27 +935,34 @@ fn toggle_switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Respons
         let radius = rect.height() * 0.5;
         let track_fill = if *on {
             p.accent
+        } else if resp.hovered() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
         } else {
-            Color32::from_rgb(34, 38, 36)
+            Color32::TRANSPARENT
         };
-        let track_stroke = if *on { p.emerald } else { p.border };
+        let track_stroke = if *on {
+            Stroke::new(1.0_f32, p.accent)
+        } else {
+            Stroke::new(1.2_f32, p.muted)
+        };
         ui.painter().rect(
             rect,
             CornerRadius::same(radius as u8),
             track_fill,
-            Stroke::new(1.0_f32, track_stroke),
+            track_stroke,
             egui::StrokeKind::Inside,
         );
         let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
-        let knob_col = if *on { p.accent_text } else { p.text };
+        let knob_r = if resp.hovered() { 6.6 } else { 6.0 };
+        let knob_col = if *on { p.accent_text } else { p.muted.lerp_to_gamma(p.text, 0.45) };
         ui.painter()
-            .circle_filled(egui::pos2(cx, rect.center().y), radius - 3.0, knob_col);
+            .circle_filled(egui::pos2(cx, rect.center().y), knob_r, knob_col);
     }
     resp
 }
 
-/// Exact Froststrap-RS `styled_dropdown`: dark rounded pill button with an elevated
-/// pitch-black popup list and bright neon-green `✓` checkmark beside the active option.
+/// Exact Froststrap WinUI 3 ComboBox: 32px tall, left-aligned label, far-right vector chevron,
+/// and dark elevated popup list with painted vector checkmark on the active item.
 fn styled_dropdown<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -757,29 +979,50 @@ fn styled_dropdown<T: Copy + PartialEq>(
         .map(|(_, l)| *l)
         .unwrap_or("Custom");
 
-    let chevron = if is_open { "▴" } else { "▾" };
-    let trigger_text = format!("{current_label}   {chevron}");
-
-    let trigger_fill = if is_open {
-        Color32::from_rgb(20, 23, 25)
-    } else {
-        Color32::from_rgb(16, 18, 20)
-    };
-    let trigger_stroke = if is_open {
-        Stroke::new(1.0_f32, p.accent)
-    } else {
-        Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 40))
-    };
-
-    let trigger = egui::Button::new(RichText::new(trigger_text).color(p.text).size(12.5))
-        .fill(trigger_fill)
-        .stroke(trigger_stroke)
-        .corner_radius(CornerRadius::same(5))
-        .min_size(Vec2::new(min_width, 32.0));
-
-    let response = ui.add(trigger);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(min_width, 32.0), egui::Sense::click());
     if response.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    if ui.is_rect_visible(rect) {
+        let [er, eg_c, eb, _] = p.panel_elevated.to_array();
+        let fill = if is_open || response.hovered() {
+            Color32::from_rgb(
+                er.saturating_add(7),
+                eg_c.saturating_add(7),
+                eb.saturating_add(7),
+            )
+        } else {
+            p.panel_elevated
+        };
+        let stroke = if is_open {
+            Stroke::new(1.0_f32, p.accent)
+        } else {
+            Stroke::new(1.0_f32, p.border)
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        // Left-aligned value text (just like Froststrap's `0x (Default)`)
+        ui.painter().text(
+            egui::pos2(rect.left() + 11.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            current_label,
+            FontId::proportional(12.5),
+            p.text,
+        );
+        // Crisp right-pinned vector chevron (zero broken Unicode boxes)
+        draw_chevron_v(
+            ui.painter(),
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            is_open,
+            p.muted,
+        );
     }
 
     let widest_opt = ui.fonts(|f| {
@@ -815,27 +1058,25 @@ fn styled_dropdown<T: Copy + PartialEq>(
                     for &(val, label) in options {
                         let is_selected = *current == val;
                         let (row_rect, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::click());
+                            ui.allocate_exact_size(Vec2::new(row_w, 28.0), egui::Sense::click());
                         if row_resp.hovered() {
                             ui.painter().rect_filled(
                                 row_rect,
-                                CornerRadius::same(5),
-                                Color32::from_rgb(24, 30, 27),
+                                CornerRadius::same(4),
+                                p.panel_elevated,
                             );
                         } else if is_selected {
                             ui.painter().rect_filled(
                                 row_rect,
-                                CornerRadius::same(5),
-                                Color32::from_rgba_unmultiplied(ar, ag, ab, 14),
+                                CornerRadius::same(4),
+                                Color32::from_rgba_unmultiplied(ar, ag, ab, 24),
                             );
                         }
 
                         if is_selected {
-                            ui.painter().text(
-                                egui::pos2(row_rect.left() + 10.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "✓",
-                                FontId::proportional(13.5),
+                            draw_checkmark(
+                                ui.painter(),
+                                egui::pos2(row_rect.left() + 14.0, row_rect.center().y),
                                 p.accent,
                             );
                         }
@@ -845,11 +1086,7 @@ fn styled_dropdown<T: Copy + PartialEq>(
                             egui::Align2::LEFT_CENTER,
                             label,
                             FontId::proportional(12.5),
-                            if is_selected {
-                                p.text
-                            } else {
-                                Color32::from_rgb(218, 222, 226)
-                            },
+                            if is_selected { p.text } else { p.muted.lerp_to_gamma(p.text, 0.7) },
                         );
 
                         if row_resp.clicked() {
@@ -866,7 +1103,33 @@ fn styled_dropdown<T: Copy + PartialEq>(
     changed
 }
 
-/// Clean full-width Froststrap-proportioned settings row (~60px rhythm, 40x20 toggle on right).
+/// Full-width individual Froststrap `CardControl` toggle card (standalone rounded card + 4px gap).
+fn setting_toggle_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    desc: &str,
+    value: &mut bool,
+) -> bool {
+    setting_card(ui, p, |ui| setting_toggle_row(ui, p, title, desc, value))
+}
+
+/// Full-width individual Froststrap `CardControl` dropdown card (standalone rounded card + 4px gap).
+fn setting_dropdown_card<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    title: &str,
+    desc: &str,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    setting_card(ui, p, |ui| {
+        setting_dropdown_row(ui, p, id, title, desc, current, options)
+    })
+}
+
+/// Clean full-width Froststrap-proportioned settings row (40x20 toggle on right).
 fn setting_toggle_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -875,11 +1138,10 @@ fn setting_toggle_row(
     value: &mut bool,
 ) -> bool {
     let mut changed = false;
-    ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - 68.0).max(180.0));
-            ui.label(RichText::new(title).color(p.text).strong().size(13.5));
+            ui.label(RichText::new(title).color(p.text).size(13.5));
             if !desc.is_empty() {
                 ui.label(RichText::new(desc).color(p.muted).size(11.5));
             }
@@ -890,11 +1152,10 @@ fn setting_toggle_row(
             }
         });
     });
-    ui.add_space(6.0);
     changed
 }
 
-/// Clean full-width Froststrap-proportioned settings row with 172x32 styled dropdown on right.
+/// Clean full-width Froststrap-proportioned settings row with 178x32 styled dropdown on right.
 fn setting_dropdown_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -905,40 +1166,39 @@ fn setting_dropdown_row<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - 210.0).max(180.0));
-            ui.label(RichText::new(title).color(p.text).strong().size(13.5));
+            ui.label(RichText::new(title).color(p.text).size(13.5));
             if !desc.is_empty() {
                 ui.label(RichText::new(desc).color(p.muted).size(11.5));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if styled_dropdown(ui, p, id, current, options, 174.0) {
+            if styled_dropdown(ui, p, id, current, options, 178.0) {
                 changed = true;
             }
         });
     });
-    ui.add_space(6.0);
     changed
 }
 
 fn info_callout(ui: &mut egui::Ui, p: &Palette, title: &str, body: &str) {
     Frame::new()
-        .fill(p.accent_soft)
-        .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
-        .corner_radius(CornerRadius::same(6))
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.label(RichText::new(title).color(p.accent).strong().size(12.5));
-            ui.label(RichText::new(body).color(p.text).size(11.5));
+            ui.label(RichText::new(title).color(p.text).strong().size(12.5));
+            ui.label(RichText::new(body).color(p.muted).size(11.5));
         });
+    ui.add_space(4.0);
 }
 
 fn section_heading(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.add_space(16.0);
-    ui.label(RichText::new(title).color(p.text).strong().size(16.0));
+    ui.label(RichText::new(title).color(p.text).strong().size(15.0));
     ui.add_space(6.0);
 }
 
@@ -983,11 +1243,11 @@ impl eframe::App for GorostrapApp {
         // 2. Persistent Bottom Bar (Found status + Launch Private Server + Launch + Close)
         self.render_bottom_bar(ctx, &p);
 
-        // 3. Central Main Panel (Froststrap exact ~26px horizontal padding & 26px page title)
+        // 3. Central Main Panel (Froststrap exact ~26px horizontal padding, minimal header, NO harsh divider)
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(26, 18)))
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(26, 16)))
             .show(ctx, |ui| {
-                // Header strip
+                // Clean Froststrap header (just title + subtitle, optional compact Apply pill when dirty)
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
@@ -996,74 +1256,56 @@ impl eframe::App for GorostrapApp {
                                 .strong()
                                 .size(26.0),
                         );
+                        ui.add_space(2.0);
                         ui.label(
                             RichText::new(self.active_tab.subtitle())
                                 .color(p.muted)
-                                .size(12.5),
+                                .size(12.0),
                         );
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let compiled_count = compile_effective_flags(&self.cfg).len();
-                        if self.pending_apply {
-                            if accent_button(ui, &p, "Apply Now").clicked() {
+                    if self.pending_apply {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if subtle_button(ui, &p, "Apply Changes").clicked() {
                                 self.apply_all_now();
                             }
-                            ui.add_space(4.0);
-                            pill_badge(
-                                ui,
-                                "● Unapplied",
-                                p.warning,
-                                Color32::from_rgba_unmultiplied(245, 158, 11, 28),
-                            );
-                            ui.add_space(4.0);
-                        }
-                        pill_badge(
-                            ui,
-                            &format!("{compiled_count} Flags"),
-                            p.accent,
-                            p.accent_soft,
-                        );
-                        ui.add_space(6.0);
-                        if self.live_perf.roblox_count > 0 {
-                            pill_badge(
-                                ui,
-                                &format!(
-                                    "Roblox ({}, {:.0} MB)",
-                                    self.live_perf.roblox_count, self.live_perf.roblox_total_mb
-                                ),
-                                p.success,
-                                Color32::from_rgba_unmultiplied(34, 197, 94, 28),
-                            );
-                        }
-                    });
+                        });
+                    }
                 });
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(14.0);
 
                 ScrollArea::vertical()
                     .id_salt(("main_scroll", self.active_tab as u8, self.ff_editor_open))
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.active_tab {
-                        SidebarTab::FastFlags => {
-                            if self.ff_editor_open {
-                                self.render_fast_flag_editor(ui, &p);
-                            } else {
-                                self.render_fast_flags_tab(ui, &p);
-                            }
-                        }
-                        SidebarTab::FastFlagsSafe => self.render_fast_flags_safe_tab(ui, &p),
-                        SidebarTab::Optimizer => self.render_optimizer_tab(ui, &p),
-                        SidebarTab::InGameSettings => self.render_in_game_settings_tab(ui, &p),
-                        SidebarTab::Mods => self.render_mods_tab(ui, &p),
-                        SidebarTab::CustomMods => self.render_custom_mods_tab(ui, &p),
-                        SidebarTab::Accounts => self.render_accounts_tab(ui, &p),
-                        SidebarTab::PrivateServers => self.render_private_servers_tab(ui, &p),
-                        SidebarTab::Cleanup => self.render_cleanup_tab(ui, &p),
-                        SidebarTab::Hardware => self.render_hardware_tab(ui, &p),
-                        SidebarTab::Settings => self.render_settings_tab(ui, &p),
+                    .show(ui, |ui| {
+                        // Small right inset so cards never collide with the scrollbar thumb
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: 0,
+                                right: 12,
+                                top: 0,
+                                bottom: 6,
+                            })
+                            .show(ui, |ui| match self.active_tab {
+                                SidebarTab::FastFlags => {
+                                    if self.ff_editor_open {
+                                        self.render_fast_flag_editor(ui, &p);
+                                    } else {
+                                        self.render_fast_flags_tab(ui, &p);
+                                    }
+                                }
+                                SidebarTab::FastFlagsSafe => self.render_fast_flags_safe_tab(ui, &p),
+                                SidebarTab::Optimizer => self.render_optimizer_tab(ui, &p),
+                                SidebarTab::InGameSettings => self.render_in_game_settings_tab(ui, &p),
+                                SidebarTab::Mods => self.render_mods_tab(ui, &p),
+                                SidebarTab::CustomMods => self.render_custom_mods_tab(ui, &p),
+                                SidebarTab::Accounts => self.render_accounts_tab(ui, &p),
+                                SidebarTab::PrivateServers => self.render_private_servers_tab(ui, &p),
+                                SidebarTab::Cleanup => self.render_cleanup_tab(ui, &p),
+                                SidebarTab::Hardware => self.render_hardware_tab(ui, &p),
+                                SidebarTab::Settings => self.render_settings_tab(ui, &p),
+                            });
                     });
             });
 
@@ -1078,101 +1320,125 @@ impl eframe::App for GorostrapApp {
 
 impl GorostrapApp {
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &Palette) {
-        // Exact Froststrap 220px NavigationView pane: 8 top items + spacer + 3 bottom-anchored items,
-        // 36px row height, 4px spacing, left-aligned icon+label, 3x16px vertical left accent bar.
+        // Exact Froststrap seamless NavigationView pane (no harsh right border, top-left hamburger,
+        // crisp monochrome 1px vector line icons, 36px rows, 3x16px left accent pill on active item).
+        let side_w = if self.sidebar_collapsed { 52.0 } else { 216.0 };
         egui::SidePanel::left("gorostrap_sidebar")
             .resizable(false)
-            .exact_width(220.0)
+            .exact_width(side_w)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(p.sidebar_bg)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(8, 12)),
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::symmetric(6, 10)),
             )
             .show(ctx, |ui| {
-                let top_items: &[(SidebarTab, &str, &str)] = &[
-                    (SidebarTab::FastFlags, "⚡", "FastFlag Settings"),
-                    (SidebarTab::FastFlagsSafe, "🛡", "FastFlags Safe"),
-                    (SidebarTab::Optimizer, "🚀", "System Optimizer"),
-                    (SidebarTab::InGameSettings, "🎛", "In-Game Settings"),
-                    (SidebarTab::Mods, "🧱", "Mods"),
-                    (SidebarTab::CustomMods, "📦", "Custom Mods"),
-                    (SidebarTab::PrivateServers, "🔒", "Private Servers"),
-                    (SidebarTab::Cleanup, "🧹", "Cleanup"),
+                // Top-left Windows 11 NavigationView hamburger button (`≡`)
+                let (h_rect, h_resp) =
+                    ui.allocate_exact_size(Vec2::new(38.0, 32.0), egui::Sense::click());
+                if ui.is_rect_visible(h_rect) {
+                    if h_resp.hovered() {
+                        ui.painter().rect_filled(h_rect, CornerRadius::same(4), p.panel);
+                    }
+                    draw_hamburger(ui.painter(), h_rect.center(), p.text);
+                }
+                if h_resp
+                    .on_hover_text("Toggle Navigation Pane")
+                    .clicked()
+                {
+                    self.sidebar_collapsed = !self.sidebar_collapsed;
+                }
+                ui.add_space(6.0);
+
+                let top_items: &[(SidebarTab, &str)] = &[
+                    (SidebarTab::FastFlags, "FastFlag Settings"),
+                    (SidebarTab::FastFlagsSafe, "FastFlags Safe"),
+                    (SidebarTab::Optimizer, "System Optimizer"),
+                    (SidebarTab::InGameSettings, "In-Game Settings"),
+                    (SidebarTab::Mods, "Mods"),
+                    (SidebarTab::CustomMods, "Custom Mods"),
+                    (SidebarTab::PrivateServers, "Private Servers"),
+                    (SidebarTab::Cleanup, "Cleanup"),
                 ];
-                let bottom_items: &[(SidebarTab, &str, &str)] = &[
-                    (SidebarTab::Accounts, "👥", "Account Manager"),
-                    (SidebarTab::Hardware, "🖥", "Hardware Specs"),
-                    (SidebarTab::Settings, "⚙", "Settings"),
+                let bottom_items: &[(SidebarTab, &str)] = &[
+                    (SidebarTab::Accounts, "Account Manager"),
+                    (SidebarTab::Hardware, "Hardware Specs"),
+                    (SidebarTab::Settings, "Settings"),
                 ];
 
-                let draw_nav_item = |ui: &mut egui::Ui,
-                                     active_tab: SidebarTab,
-                                     tab: SidebarTab,
-                                     icon: &str,
-                                     label: &str|
-                 -> bool {
-                    let selected = active_tab == tab;
-                    let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 36.0),
-                        egui::Sense::click(),
-                    );
-                    if ui.is_rect_visible(rect) {
-                        let fill = if selected {
-                            p.panel_elevated
-                        } else if resp.hovered() {
-                            p.panel
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-                        if selected {
-                            let indicator = egui::Rect::from_min_size(
-                                egui::pos2(rect.left() + 2.0, rect.center().y - 8.0),
-                                Vec2::new(3.0, 16.0),
+                let collapsed = self.sidebar_collapsed;
+                let draw_nav_item =
+                    |ui: &mut egui::Ui, active_tab: SidebarTab, tab: SidebarTab, label: &str| -> bool {
+                        let selected = active_tab == tab;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 36.0),
+                            egui::Sense::click(),
+                        );
+                        if ui.is_rect_visible(rect) {
+                            let fill = if selected {
+                                p.panel
+                            } else if resp.hovered() {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+                            if selected {
+                                let indicator = egui::Rect::from_min_size(
+                                    egui::pos2(rect.left() + 1.0, rect.center().y - 8.0),
+                                    Vec2::new(3.0, 16.0),
+                                );
+                                ui.painter().rect_filled(
+                                    indicator,
+                                    CornerRadius::same(2),
+                                    p.accent,
+                                );
+                            }
+                            let icon_col = if selected {
+                                p.text
+                            } else {
+                                p.muted.lerp_to_gamma(p.text, 0.55)
+                            };
+                            draw_nav_icon(
+                                ui.painter(),
+                                tab,
+                                egui::pos2(rect.left() + 19.0, rect.center().y),
+                                icon_col,
                             );
-                            ui.painter()
-                                .rect_filled(indicator, CornerRadius::same(2), p.accent);
+                            if !collapsed {
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 39.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(13.0),
+                                    if selected { p.text } else { icon_col },
+                                );
+                            }
                         }
-                        let col = if selected { p.text } else { p.muted.lerp_to_gamma(p.text, 0.55) };
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 14.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            icon,
-                            FontId::proportional(14.0),
-                            if selected { p.accent } else { col },
-                        );
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 38.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            FontId::proportional(13.0),
-                            col,
-                        );
-                    }
-                    ui.add_space(3.0);
-                    resp.clicked()
-                };
+                        ui.add_space(2.0);
+                        if collapsed {
+                            resp.on_hover_text(label).clicked()
+                        } else {
+                            resp.clicked()
+                        }
+                    };
 
                 let mut clicked_tab: Option<SidebarTab> = None;
 
-                // Top 8 navigation items
-                for &(tab, icon, label) in top_items {
-                    if draw_nav_item(ui, self.active_tab, tab, icon, label) {
+                for &(tab, label) in top_items {
+                    if draw_nav_item(ui, self.active_tab, tab, label) {
                         clicked_tab = Some(tab);
                     }
                 }
 
-                // Bottom-anchored utility items (Account Manager, Hardware Specs, Settings)
+                // Bottom-anchored utility group (no harsh separator — matches Froststrap)
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    for &(tab, icon, label) in bottom_items.iter().rev() {
-                        if draw_nav_item(ui, self.active_tab, tab, icon, label) {
+                    for &(tab, label) in bottom_items.iter().rev() {
+                        if draw_nav_item(ui, self.active_tab, tab, label) {
                             clicked_tab = Some(tab);
                         }
                     }
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
                 });
 
                 if let Some(tab) = clicked_tab {
@@ -1190,48 +1456,58 @@ impl GorostrapApp {
     }
 
     fn render_bottom_bar(&mut self, ctx: &egui::Context, p: &Palette) {
-        // Exact Froststrap 52px bottom action bar with 32px uniform buttons & 6px gaps
+        // Exact Froststrap 52px footer bar with zero text/button overlap & crisp vector status dot
         egui::TopBottomPanel::bottom("gorostrap_bottom_bar")
             .exact_height(52.0)
             .frame(
                 Frame::new()
-                    .fill(p.panel)
+                    .fill(p.bg)
                     .stroke(Stroke::new(1.0_f32, p.border))
-                    .inner_margin(Margin::symmetric(14, 10)),
+                    .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.horizontal_centered(|ui| {
-                    // Left: Found badge + live status message
-                    if let Some((ref ver, _)) = self.installed_roblox {
-                        pill_badge(
-                            ui,
-                            "● Found",
-                            p.success,
-                            Color32::from_rgba_unmultiplied(34, 197, 94, 28),
-                        );
-                        ui.label(RichText::new(ver).color(p.muted).monospace().size(11.0));
-                    } else {
-                        pill_badge(
-                            ui,
-                            "● Roblox Not Found",
-                            p.warning,
-                            Color32::from_rgba_unmultiplied(245, 158, 11, 28),
-                        );
-                    }
+                let total_w = ui.available_width();
+                let right_reserve = 470.0_f32;
+                let left_max_w = (total_w - right_reserve).max(160.0);
 
-                    ui.separator();
-                    let toast_text = self
-                        .status_toast
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    ui.add(
-                        egui::Label::new(RichText::new(toast_text).color(p.muted).size(11.5))
-                            .truncate(),
+                ui.horizontal_centered(|ui| {
+                    // Left: strictly bounded status area so text can NEVER collide with right buttons
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_max_w, 32.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let dot_col = if self.installed_roblox.is_some() {
+                                p.success
+                            } else {
+                                p.warning
+                            };
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 4.2, dot_col);
+                            let status_lbl = if self.installed_roblox.is_some() {
+                                "Found"
+                            } else {
+                                "Not Found"
+                            };
+                            ui.label(RichText::new(status_lbl).color(p.text).size(12.0));
+                            ui.add_space(6.0);
+                            let toast_text = self
+                                .status_toast
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(toast_text).color(p.muted).size(11.5),
+                                )
+                                .truncate(),
+                            );
+                        },
                     );
 
-                    // Right: Froststrap-style bottom buttons (Close | Save | Save and Launch | Private Server | Clear Cache)
+                    // Right: Exact Froststrap bottom button cluster
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if subtle_button(ui, p, "Close").clicked() {
                             if self.cfg.settings.close_to_tray {
@@ -1264,7 +1540,7 @@ impl GorostrapApp {
                                 )
                                 .fill(p.accent)
                                 .stroke(Stroke::new(1.0_f32, p.emerald))
-                                .corner_radius(CornerRadius::same(5))
+                                .corner_radius(CornerRadius::same(4))
                                 .min_size(Vec2::new(118.0, 32.0)),
                             )
                             .clicked()
@@ -1279,11 +1555,11 @@ impl GorostrapApp {
                             .cloned();
                         let ps_label = match &active_ps {
                             Some(s) => {
-                                let short: String = s.name.chars().take(14).collect();
-                                if s.name.chars().count() > 14 {
-                                    format!("PS ({short}…)")
+                                let short: String = s.name.chars().take(12).collect();
+                                if s.name.chars().count() > 12 {
+                                    format!("PS: {short}...")
                                 } else {
-                                    format!("PS ({short})")
+                                    format!("PS: {short}")
                                 }
                             }
                             None => "Private Server".to_string(),
@@ -1294,11 +1570,11 @@ impl GorostrapApp {
                                 egui::Button::new(RichText::new(ps_label).color(p.text).size(12.0))
                                     .fill(p.panel_elevated)
                                     .stroke(Stroke::new(1.0_f32, p.border))
-                                    .corner_radius(CornerRadius::same(5))
-                                    .min_size(Vec2::new(110.0, 32.0)),
+                                    .corner_radius(CornerRadius::same(4))
+                                    .min_size(Vec2::new(108.0, 32.0)),
                             )
                             .on_disabled_hover_text(
-                                "Toggle a server ON in the Private Servers tab to enable quick launch.",
+                                "Toggle a server ON in Private Servers to enable quick launch.",
                             )
                             .clicked()
                         {
@@ -1310,12 +1586,12 @@ impl GorostrapApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Clear Cache").color(p.muted).size(11.5),
+                                    RichText::new("Clear Cache").color(p.text).size(12.0),
                                 )
                                 .fill(p.panel_elevated)
                                 .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(5))
-                                .min_size(Vec2::new(82.0, 32.0)),
+                                .corner_radius(CornerRadius::same(4))
+                                .min_size(Vec2::new(86.0, 32.0)),
                             )
                             .on_hover_text(
                                 "Clears Roblox cache & rbx-storage.db (recommended after toggling mods or flags).",
@@ -1340,172 +1616,232 @@ impl GorostrapApp {
     fn render_fast_flags_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut dirty = false;
 
-        // Top Card: Fast Flag Editor launcher + Quick Optimization Presets
-        card_frame(p).show(ui, |ui| {
-            ui.horizontal(|ui| {
+        // 1. Exact Froststrap clickable `FastFlag Editor` CardAction (pencil icon + right chevron `>`)
+        let editor_card_w = ui.available_width();
+        let (ed_rect, ed_resp) =
+            ui.allocate_exact_size(Vec2::new(editor_card_w, 60.0), egui::Sense::click());
+        if ui.is_rect_visible(ed_rect) {
+            let [pr, pg, pb, _] = p.panel.to_array();
+            let fill = if ed_resp.hovered() {
+                Color32::from_rgb(
+                    pr.saturating_add(7),
+                    pg.saturating_add(7),
+                    pb.saturating_add(7),
+                )
+            } else {
+                p.panel
+            };
+            ui.painter().rect(
+                ed_rect,
+                CornerRadius::same(5),
+                fill,
+                Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
+            );
+            draw_edit_icon(
+                ui.painter(),
+                egui::pos2(ed_rect.left() + 24.0, ed_rect.center().y),
+                p.text,
+            );
+            ui.painter().text(
+                egui::pos2(ed_rect.left() + 48.0, ed_rect.center().y - 8.5),
+                egui::Align2::LEFT_CENTER,
+                "FastFlag Editor",
+                FontId::proportional(13.5),
+                p.text,
+            );
+            let scan_sub = self
+                .scanned_cache
+                .lock()
+                .map(|c| {
+                    if c.flags.is_empty() {
+                        "Manage your own Fast Flags. Click to open editor & scanner.".to_string()
+                    } else {
+                        format!(
+                            "Manage your own Fast Flags ({} scanned from {}).",
+                            c.flags.len(),
+                            c.version
+                        )
+                    }
+                })
+                .unwrap_or_else(|_| "Manage your own Fast Flags. Use with caution.".to_string());
+            ui.painter().text(
+                egui::pos2(ed_rect.left() + 48.0, ed_rect.center().y + 9.5),
+                egui::Align2::LEFT_CENTER,
+                scan_sub,
+                FontId::proportional(11.5),
+                p.muted,
+            );
+            draw_chevron_right(
+                ui.painter(),
+                egui::pos2(ed_rect.right() - 20.0, ed_rect.center().y),
+                p.muted,
+            );
+        }
+        if ed_resp.clicked() {
+            self.ff_editor_open = true;
+        }
+        ui.add_space(4.0);
+
+        // 2. Scanner & Quick Presets Card
+        setting_card(ui, p, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Fast Flag Editor & Scanner")
+                        RichText::new("Quick Optimization Presets & Binary Scanner")
                             .color(p.text)
-                            .strong()
-                            .size(14.5),
+                            .size(13.5),
                     );
-                    let scan_info = self
-                        .scanned_cache
-                        .lock()
-                        .map(|c| {
-                            if c.flags.is_empty() {
-                                "Not scanned yet — scan your Roblox binary to validate flags.".to_string()
-                            } else {
-                                format!("{} flags found from {}", c.flags.len(), c.version)
-                            }
-                        })
-                        .unwrap_or_default();
-                    ui.label(RichText::new(scan_info).color(p.muted).size(11.5));
+                    ui.label(
+                        RichText::new("Apply curated FPS profiles or scan RobloxPlayerBeta.exe for valid flags.")
+                            .color(p.muted)
+                            .size(11.5),
+                    );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if accent_button(ui, p, "Open Fast Flag Editor ->").clicked() {
-                        self.ff_editor_open = true;
-                    }
                     let scanning = self.scanning_flags.load(Ordering::Relaxed);
                     if ui
                         .add_enabled(
                             !scanning,
                             egui::Button::new(
-                                RichText::new(if scanning { "Scanning..." } else { "Scan Roblox Flags" })
+                                RichText::new(if scanning { "Scanning..." } else { "Scan Flags" })
                                     .color(p.text)
-                                    .size(12.0),
+                                    .size(12.5),
                             )
                             .fill(p.panel_elevated)
                             .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(Vec2::new(0.0, 28.0)),
+                            .corner_radius(CornerRadius::same(4))
+                            .min_size(Vec2::new(84.0, 32.0)),
                         )
                         .clicked()
                     {
                         self.trigger_flag_scan();
                     }
+                    if subtle_button(ui, p, "Max FPS").clicked() {
+                        self.cfg.fast_flags.rendering_mode = RenderingMode::Direct3D11;
+                        self.cfg.fast_flags.msaa_quality = MsaaQuality::Off;
+                        self.cfg.fast_flags.texture_quality = TextureQuality::Level0Lowest;
+                        self.cfg.fast_flags.gray_sky = true;
+                        self.cfg.fast_flags.pause_voxelizer = true;
+                        self.cfg.fast_flags.disable_grass = true;
+                        self.cfg.fast_flags.mesh_details = MeshDetailLevel::Lowest;
+                        self.cfg.fast_flags.override_graphics_quality = 1;
+                        self.cfg.fast_flags.target_fps = 0;
+                        dirty = true;
+                        self.set_toast("Applied Max FPS / Low-End preset.");
+                    }
+                    if subtle_button(ui, p, "Balanced").clicked() {
+                        self.cfg.fast_flags.rendering_mode = RenderingMode::Direct3D11;
+                        self.cfg.fast_flags.msaa_quality = MsaaQuality::Off;
+                        self.cfg.fast_flags.preserve_rendering_dpi_scaling = true;
+                        self.cfg.fast_flags.disable_grass = true;
+                        self.cfg.fast_flags.target_fps = 240;
+                        dirty = true;
+                        self.set_toast("Applied Balanced Competitive preset.");
+                    }
                 });
-            });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Quick Presets:")
-                        .color(p.muted)
-                        .strong()
-                        .size(11.5),
-                );
-                if subtle_button(ui, p, "Balanced Competitive").clicked() {
-                    self.cfg.fast_flags.rendering_mode = RenderingMode::Direct3D11;
-                    self.cfg.fast_flags.msaa_quality = MsaaQuality::Off;
-                    self.cfg.fast_flags.preserve_rendering_dpi_scaling = true;
-                    self.cfg.fast_flags.disable_grass = true;
-                    self.cfg.fast_flags.target_fps = 240;
-                    dirty = true;
-                    self.set_toast("Applied Balanced Competitive preset.");
-                }
-                if subtle_button(ui, p, "Max FPS / Low-End").clicked() {
-                    self.cfg.fast_flags.rendering_mode = RenderingMode::Direct3D11;
-                    self.cfg.fast_flags.msaa_quality = MsaaQuality::Off;
-                    self.cfg.fast_flags.texture_quality = TextureQuality::Level0Lowest;
-                    self.cfg.fast_flags.gray_sky = true;
-                    self.cfg.fast_flags.pause_voxelizer = true;
-                    self.cfg.fast_flags.disable_grass = true;
-                    self.cfg.fast_flags.mesh_details = MeshDetailLevel::Lowest;
-                    self.cfg.fast_flags.override_graphics_quality = 1;
-                    self.cfg.fast_flags.target_fps = 0;
-                    dirty = true;
-                    self.set_toast("Applied Max FPS / Low-End preset.");
-                }
-                if subtle_button(ui, p, "Apply Now to Roblox").clicked() {
-                    self.apply_all_now();
-                }
             });
         });
 
-        section_heading(ui, p, "Performance");
+        // 3. Reset Everything To Default Card (matches Froststrap top cards!)
+        setting_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Reset Everything To Default")
+                            .color(p.text)
+                            .size(13.5),
+                    );
+                    ui.label(
+                        RichText::new("Clear all Fast Flag changes and restore Roblox's stock defaults.")
+                            .color(p.muted)
+                            .size(11.5),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if danger_button(ui, p, "Reset").clicked() {
+                        self.cfg.fast_flags = Default::default();
+                        if let Some((_, ref dir)) = self.installed_roblox {
+                            clear_fastflags_on_disk(dir);
+                        }
+                        dirty = true;
+                        self.set_toast("Reset all Fast Flags back to Roblox defaults.");
+                    }
+                });
+            });
+        });
 
-        card_frame(p).show(ui, |ui| {
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "ff_rendering_mode",
-                "Rendering Mode",
-                "Choose the graphics API Roblox uses (Direct3D 11 is usually fastest on Windows).",
-                &mut self.cfg.fast_flags.rendering_mode,
-                RenderingMode::ALL,
-            );
-            ui.separator();
+        section_heading(ui, p, "Presets");
 
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "ff_msaa",
-                "Anti-aliasing Quality (MSAA)",
-                "Lower MSAA reduces GPU load and improves frame consistency.",
-                &mut self.cfg.fast_flags.msaa_quality,
-                MsaaQuality::ALL,
-            );
-            ui.separator();
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "ff_rendering_mode",
+            "Rendering Mode",
+            "Choose the graphics API Roblox uses (Direct3D 11 is usually fastest on Windows).",
+            &mut self.cfg.fast_flags.rendering_mode,
+            RenderingMode::ALL,
+        );
 
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "ff_tex_quality",
-                "Texture Quality",
-                "Override Roblox's texture mipmap resolution for lower VRAM usage and faster frames.",
-                &mut self.cfg.fast_flags.texture_quality,
-                TextureQuality::ALL,
-            );
-            ui.separator();
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "ff_msaa",
+            "Anti-Aliasing Quality (MSAA)",
+            "Higher MSAA levels reduce jagged edges but may impact performance.",
+            &mut self.cfg.fast_flags.msaa_quality,
+            MsaaQuality::ALL,
+        );
 
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Preserve Rendering Quality With Display Scaling",
-                "Prevents Roblox from downscaling render resolution when Windows DPI scaling is above 100%.",
-                &mut self.cfg.fast_flags.preserve_rendering_dpi_scaling,
-            );
-            ui.separator();
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "ff_tex_quality",
+            "Texture Quality",
+            "Override Roblox's texture mipmap resolution for lower VRAM usage and faster frames.",
+            &mut self.cfg.fast_flags.texture_quality,
+            TextureQuality::ALL,
+        );
 
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Gray Sky",
-                "Disable global shadows for a flat gray sky and higher FPS.",
-                &mut self.cfg.fast_flags.gray_sky,
-            );
-            ui.separator();
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Preserve Rendering Quality With Display Scaling",
+            "Prevents Roblox from downscaling render resolution when Windows DPI scaling is above 100%.",
+            &mut self.cfg.fast_flags.preserve_rendering_dpi_scaling,
+        );
 
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Pause Voxelizer",
-                "Stop voxel lighting recalculations for more FPS (lighting looks flatter).",
-                &mut self.cfg.fast_flags.pause_voxelizer,
-            );
-            ui.separator();
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Pause Voxelizer",
+            "Disables baked shadows to improve performance, but may cause lighting issues in some games.",
+            &mut self.cfg.fast_flags.pause_voxelizer,
+        );
 
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Disable Grass",
-                "Remove terrain grass rendering for smoother FPS in open areas.",
-                &mut self.cfg.fast_flags.disable_grass,
-            );
-            ui.separator();
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Gray Sky",
+            "Changes the game's sky to a solid gray color. Will not override custom developer skyboxes.",
+            &mut self.cfg.fast_flags.gray_sky,
+        );
 
-            // Override Graphics Quality (0 = Auto, 1..=21)
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Disable Grass",
+            "Remove terrain grass rendering for smoother FPS in open areas.",
+            &mut self.cfg.fast_flags.disable_grass,
+        );
+
+        setting_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new("Override Graphics Quality")
                             .color(p.text)
-                            .strong()
-                            .size(13.0),
+                            .size(13.5),
                     );
                     ui.label(
                         RichText::new("Force a render quality level (1-21). Auto leaves it to Roblox.")
@@ -1544,29 +1880,28 @@ impl GorostrapApp {
                         "ff_override_gfx",
                         &mut self.cfg.fast_flags.override_graphics_quality,
                         GFX_OPTIONS,
-                        198.0,
+                        178.0,
                     ) {
                         dirty = true;
                     }
                 });
             });
-            ui.separator();
+        });
 
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "ff_mesh_details",
-                "Mesh Details",
-                "Lower mesh LOD switching distance for more FPS. Auto keeps Roblox's default.",
-                &mut self.cfg.fast_flags.mesh_details,
-                MeshDetailLevel::ALL,
-            );
-            ui.separator();
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "ff_mesh_details",
+            "Mesh Details",
+            "Lower mesh LOD switching distance for more FPS. Auto keeps Roblox's default.",
+            &mut self.cfg.fast_flags.mesh_details,
+            MeshDetailLevel::ALL,
+        );
 
-            // Set FPS + Find button
+        setting_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Set FPS").color(p.text).strong().size(13.0));
+                    ui.label(RichText::new("Framerate Limit (Set FPS)").color(p.text).size(13.5));
                     ui.label(
                         RichText::new("Set a frame limit. Enter 0 for unlimited. Click Find to unlock beyond 240 FPS.")
                             .color(p.muted)
@@ -1593,21 +1928,20 @@ impl GorostrapApp {
                     }
                 });
             });
-            ui.separator();
+        });
 
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Show FPS",
-                "Show Roblox's built-in in-game FPS counter.",
-                &mut self.cfg.fast_flags.show_fps,
-            );
-            ui.separator();
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Show FPS",
+            "Show Roblox's built-in in-game FPS counter.",
+            &mut self.cfg.fast_flags.show_fps,
+        );
 
-            // Apply Rate (ms)
+        setting_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Apply Rate").color(p.text).strong().size(13.0));
+                    ui.label(RichText::new("Apply Rate").color(p.text).size(13.5));
                     ui.label(
                         RichText::new("How often settings/flags sync in milliseconds. Set >= 1000 on low-end PCs.")
                             .color(p.muted)
@@ -1625,34 +1959,6 @@ impl GorostrapApp {
                         .changed()
                     {
                         dirty = true;
-                    }
-                });
-            });
-            ui.separator();
-
-            // Reset Everything To Defaults
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Reset Everything To Defaults")
-                            .color(p.text)
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.label(
-                        RichText::new("Clear all Fast Flag changes and restore Roblox's stock defaults.")
-                            .color(p.muted)
-                            .size(11.5),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if danger_button(ui, p, "Reset").clicked() {
-                        self.cfg.fast_flags = Default::default();
-                        if let Some((_, ref dir)) = self.installed_roblox {
-                            clear_fastflags_on_disk(dir);
-                        }
-                        dirty = true;
-                        self.set_toast("Reset all Fast Flags back to Roblox defaults.");
                     }
                 });
             });
@@ -2072,129 +2378,117 @@ impl GorostrapApp {
             .map(|h| (h.primary_gpu_name.clone(), h.is_nvidia_gpu))
             .unwrap_or_else(|_| ("Detecting GPU...".to_string(), false));
 
-        section_heading(ui, p, "GPU Profile Optimizer (Safe / Zero Memory Injection)");
-        card_frame(p).show(ui, |ui| {
+        section_heading(ui, p, "GPU Profile Optimizer");
+        setting_card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Detected GPU:").color(p.muted).size(12.0));
-                ui.label(RichText::new(&gpu_name).color(p.text).strong().size(12.5));
-                pill_badge(
-                    ui,
-                    if is_nvidia { "NVIDIA Detected" } else { "Universal GPU Mode" },
-                    p.accent,
-                    p.accent_soft,
-                );
+                ui.label(RichText::new("Detected GPU:").color(p.muted).size(12.5));
+                ui.label(RichText::new(&gpu_name).color(p.text).strong().size(13.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill_badge(
+                        ui,
+                        if is_nvidia { "NVIDIA Detected" } else { "Universal GPU" },
+                        p.text,
+                        p.panel_elevated,
+                    );
+                });
             });
-            ui.add_space(6.0);
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Enable GPU Optimization Profile",
-                "Applies safe texture-LOD / post-FX performance flags + Windows High-Performance GPU preference (no hidden driver hooks).",
-                &mut self.cfg.safe_flags.gpu_profile_enabled,
-            );
-            ui.separator();
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "safe_gpu_preset",
-                "GPU Profile Preset",
-                "Preset 1 emphasizes maximum smoothness; No Blur keeps edges crisp while disabling heavy post-FX.",
-                &mut self.cfg.safe_flags.gpu_preset,
-                GpuSafePreset::ALL,
-            );
         });
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Enable GPU Optimization Profile",
+            "Applies safe texture-LOD / post-FX performance flags + Windows High-Performance GPU preference.",
+            &mut self.cfg.safe_flags.gpu_profile_enabled,
+        );
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "safe_gpu_preset",
+            "GPU Profile Preset",
+            "Preset 1 emphasizes maximum smoothness; No Blur keeps edges crisp while disabling heavy post-FX.",
+            &mut self.cfg.safe_flags.gpu_preset,
+            GpuSafePreset::ALL,
+        );
 
-        section_heading(ui, p, "Universal Fast Flags (Works on NVIDIA, AMD, Intel & iGPUs)");
-        card_frame(p).show(ui, |ui| {
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Apply Universal Fast Flags",
-                "Safe, 100% client-side visual stripping profiles that work across every GPU vendor.",
-                &mut self.cfg.safe_flags.universal_enabled,
-            );
-            ui.separator();
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "safe_universal_mode",
-                "Universal Mode",
-                "Extreme = ultra smooth; No Render = strips lighting & post-FX; No Textures = backs up & strips platform material textures.",
-                &mut self.cfg.safe_flags.universal_mode,
-                UniversalSafeMode::ALL,
-            );
-            ui.separator();
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "safe_keep_body",
-                "Keep Body",
-                "Keeps players clearly visible (dark silhouette or matte neutral) while visuals are stripped.",
-                &mut self.cfg.safe_flags.keep_body,
-                KeepBodyMode::ALL,
-            );
-        });
+        section_heading(ui, p, "Universal Fast Flags");
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Apply Universal Fast Flags",
+            "Safe, 100% client-side visual stripping profiles that work across NVIDIA, AMD, Intel & iGPUs.",
+            &mut self.cfg.safe_flags.universal_enabled,
+        );
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "safe_universal_mode",
+            "Universal Mode",
+            "Extreme = ultra smooth; No Render = strips lighting & post-FX; No Textures = backs up & strips platform material textures.",
+            &mut self.cfg.safe_flags.universal_mode,
+            UniversalSafeMode::ALL,
+        );
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "safe_keep_body",
+            "Keep Body",
+            "Keeps players clearly visible (dark silhouette or matte neutral) while visuals are stripped.",
+            &mut self.cfg.safe_flags.keep_body,
+            KeepBodyMode::ALL,
+        );
 
-        section_heading(ui, p, "Standalone Flags (Can Be Used Alongside Universal Mode)");
+        section_heading(ui, p, "Standalone Flags");
         info_callout(
             ui,
             p,
             "Client-Side Optimization Flags vs. Remote Asset Removals (Fleasion Companion)",
             "Gorostrap applies safe ClientAppSettings.json LOD/post-FX/culling flags without hijacking Windows hosts or running a MITM proxy. For removing exact server-streamed Blox Fruits accessory meshes by Asset ID, pair with Fleasion v2.5.1+ and clear Roblox cache (rbx-storage.db).",
         );
-        ui.add_space(6.0);
-        card_frame(p).show(ui, |ui| {
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "No Animations",
-                "Minimizes character animation LOD updates for extra CPU headroom.",
-                &mut self.cfg.safe_flags.no_animations,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "No Sounds",
-                "Reversibly replaces stock game sounds with silent stubs (restored automatically when turned off).",
-                &mut self.cfg.safe_flags.no_sounds,
-            );
-            ui.separator();
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "safe_control_room",
-                "Clear Control Room (Blox Fruits — Client Flags)",
-                "Disables heavy post-FX, compositor jobs, and shadow load inside Blox Fruits Control Room for higher FPS.",
-                &mut self.cfg.safe_flags.clear_control_room,
-                ControlRoomClearLevel::ALL,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Reduce Skull Guitar X Effects (Blox Fruits — Client Flags)",
-                "Disables heavy shadow-atlas & post-FX spikes during Skull Guitar X effects for less stutter.",
-                &mut self.cfg.safe_flags.remove_skull_guitar_x,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Reduce Race Accessories / Effects (Blox Fruits — LOD & Culling)",
-                "Applies aggressive mesh LOD, culling threshold & wind-disable flags to reduce Race V4 effect overhead.",
-                &mut self.cfg.safe_flags.remove_race_accessories,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Reduce Accessories Overhead (LOD & Culling)",
-                "Applies aggressive CSG LOD & pixel-culling flags to cut accessory rendering overhead (pair with Fleasion for full Asset-ID removal).",
-                &mut self.cfg.safe_flags.remove_accessories,
-            );
-            ui.separator();
-            ui.add_space(4.0);
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "No Animations",
+            "Minimizes character animation LOD updates for extra CPU headroom.",
+            &mut self.cfg.safe_flags.no_animations,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "No Sounds",
+            "Reversibly replaces stock game sounds with silent stubs (restored automatically when turned off).",
+            &mut self.cfg.safe_flags.no_sounds,
+        );
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "safe_control_room",
+            "Clear Control Room (Blox Fruits — Client Flags)",
+            "Disables heavy post-FX, compositor jobs, and shadow load inside Blox Fruits Control Room for higher FPS.",
+            &mut self.cfg.safe_flags.clear_control_room,
+            ControlRoomClearLevel::ALL,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Reduce Skull Guitar X Effects (Blox Fruits — Client Flags)",
+            "Disables heavy shadow-atlas & post-FX spikes during Skull Guitar X effects for less stutter.",
+            &mut self.cfg.safe_flags.remove_skull_guitar_x,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Reduce Race Accessories / Effects (Blox Fruits — LOD & Culling)",
+            "Applies aggressive mesh LOD, culling threshold & wind-disable flags to reduce Race V4 effect overhead.",
+            &mut self.cfg.safe_flags.remove_race_accessories,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Reduce Accessories Overhead (LOD & Culling)",
+            "Applies aggressive CSG LOD & pixel-culling flags to cut accessory rendering overhead (pair with Fleasion for full Asset-ID removal).",
+            &mut self.cfg.safe_flags.remove_accessories,
+        );
+        setting_card(ui, p, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if accent_button(ui, p, "Export FastFlags to Fleasion").clicked() {
                     match export_fleasion_fflag_profile(&self.cfg) {
@@ -2276,66 +2570,59 @@ impl GorostrapApp {
             });
         });
 
-        section_heading(ui, p, "Process & Windows Game Optimizations (100% Reversible)");
-        card_frame(p).show(ui, |ui| {
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "opt_prio",
-                "Roblox Process Priority",
-                "Automatically raises RobloxPlayerBeta.exe scheduling priority after launch.",
-                &mut self.cfg.optimizer.process_priority,
-                ProcessPriorityMode::ALL,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Disable Windows EcoQoS Power Throttling",
-                "Prevents Windows from silently downclocking Roblox onto low-power efficiency states.",
-                &mut self.cfg.optimizer.disable_eco_qos,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Force High-Performance Discrete GPU",
-                "Sets Windows DirectX user GPU preference to High Performance for RobloxPlayerBeta.exe.",
-                &mut self.cfg.optimizer.force_high_perf_gpu,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Disable Fullscreen Optimizations",
-                "Reduces DWM presentation latency by setting the HKCU AppCompat flag for Roblox.",
-                &mut self.cfg.optimizer.disable_fullscreen_optimizations,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "High-Performance Power Plan While Playing",
-                "Switches to Windows High Performance power scheme on launch and restores your previous plan automatically on exit.",
-                &mut self.cfg.optimizer.high_perf_power_plan,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Disable Roblox Telemetry Fast Flags",
-                "Automatically includes Roblox's debug telemetry disable flags to reduce background CPU/network chatter.",
-                &mut self.cfg.optimizer.disable_roblox_telemetry_flags,
-            );
-            ui.separator();
-            dirty |= setting_toggle_row(
-                ui,
-                p,
-                "Auto-Sweep Orphaned Crash Handlers",
-                "Automatically terminates lingering RobloxCrashHandler.exe background processes.",
-                &mut self.cfg.optimizer.auto_sweep_crash_handlers,
-            );
-            ui.separator();
+        section_heading(ui, p, "Process & Windows Game Optimizations");
+        dirty |= setting_dropdown_card(
+            ui,
+            p,
+            "opt_prio",
+            "Roblox Process Priority",
+            "Automatically raises RobloxPlayerBeta.exe scheduling priority after launch.",
+            &mut self.cfg.optimizer.process_priority,
+            ProcessPriorityMode::ALL,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Disable Windows EcoQoS Power Throttling",
+            "Prevents Windows from silently downclocking Roblox onto low-power efficiency states.",
+            &mut self.cfg.optimizer.disable_eco_qos,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Force High-Performance Discrete GPU",
+            "Sets Windows DirectX user GPU preference to High Performance for RobloxPlayerBeta.exe.",
+            &mut self.cfg.optimizer.force_high_perf_gpu,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Disable Fullscreen Optimizations",
+            "Reduces DWM presentation latency by setting the HKCU AppCompat flag for Roblox.",
+            &mut self.cfg.optimizer.disable_fullscreen_optimizations,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "High-Performance Power Plan While Playing",
+            "Switches to Windows High Performance power scheme on launch and restores your previous plan automatically on exit.",
+            &mut self.cfg.optimizer.high_perf_power_plan,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Disable Roblox Telemetry Fast Flags",
+            "Automatically includes Roblox's debug telemetry disable flags to reduce background CPU/network chatter.",
+            &mut self.cfg.optimizer.disable_roblox_telemetry_flags,
+        );
+        dirty |= setting_toggle_card(
+            ui,
+            p,
+            "Auto-Sweep Orphaned Crash Handlers",
+            "Automatically terminates lingering RobloxCrashHandler.exe background processes.",
+            &mut self.cfg.optimizer.auto_sweep_crash_handlers,
+        );
+        setting_card(ui, p, |ui| {
             dirty |= setting_toggle_row(
                 ui,
                 p,
@@ -2344,6 +2631,7 @@ impl GorostrapApp {
                 &mut self.cfg.optimizer.auto_ram_trim,
             );
             if self.cfg.optimizer.auto_ram_trim {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Trim interval:").color(p.muted).size(12.0));
                     if ui
@@ -3646,14 +3934,13 @@ impl GorostrapApp {
         });
 
         section_heading(ui, p, "Bootstrapper");
-        card_frame(p).show(ui, |ui| {
+        setting_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new("Browser URI Protocol (roblox-player:)")
                             .color(p.text)
-                            .strong()
-                            .size(13.0),
+                            .size(13.5),
                     );
                     ui.label(
                         RichText::new("Route browser Play clicks directly through Gorostrap (HKCU user-level, no admin needed).")
@@ -3686,112 +3973,102 @@ impl GorostrapApp {
                             ui,
                             "Registered",
                             p.success,
-                            Color32::from_rgba_unmultiplied(34, 197, 94, 28),
+                            Color32::from_rgba_unmultiplied(52, 211, 153, 24),
                         );
                     }
                 });
             });
-            ui.separator();
+        });
 
-            dirty |= setting_toggle_row(
+        dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Clear Roblox Cache On Launch",
                 "Automatically clears rbx-storage.db and Roblox temp cache before launch so mod & flag changes always take effect.",
                 &mut self.cfg.settings.clear_cache_on_launch,
             );
-            ui.separator();
 
-            dirty |= setting_toggle_row(
+            dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Close Background Roblox Processes On Exit",
                 "When Gorostrap closes, also terminate any lingering Roblox background processes.",
                 &mut self.cfg.settings.close_bg_roblox_on_exit,
             );
-            ui.separator();
 
-            dirty |= setting_toggle_row(
+            dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Hide To Tray On Launch",
                 "Hide Gorostrap to the Windows system tray automatically when launching Roblox.",
                 &mut self.cfg.settings.hide_to_tray_on_launch,
             );
-            ui.separator();
 
-            dirty |= setting_toggle_row(
+            dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Close To Tray",
                 "Clicking Close hides Gorostrap to the system tray instead of exiting.",
                 &mut self.cfg.settings.close_to_tray,
             );
-            ui.separator();
 
-            dirty |= setting_toggle_row(
+            dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Discord Rich Presence",
                 "Show Gorostrap status on your Discord profile via local Discord IPC while running.",
                 &mut self.cfg.settings.discord_rpc,
             );
-            ui.separator();
 
-            dirty |= setting_toggle_row(
+            dirty |= setting_toggle_card(
                 ui,
                 p,
                 "Prevent Being Kicked For Inactivity (Keep Awake)",
                 "Keeps your Windows session & display active while Gorostrap is running.",
                 &mut self.cfg.settings.anti_afk,
             );
-            ui.separator();
 
-            // Transparent Open-Source Policy Rows (replacing Rajastrap's locked telemetry/forced-updater rows)
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Telemetry & Analytics")
-                            .color(p.text)
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.label(
-                        RichText::new("Removed permanently. Gorostrap collects and sends zero analytics or telemetry.")
-                            .color(p.muted)
-                            .size(11.5),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pill_badge(
-                        ui,
-                        "REMOVED (0% TELEMETRY)",
-                        p.success,
-                        Color32::from_rgba_unmultiplied(34, 197, 94, 28),
-                    );
+            // Transparent Open-Source Policy Cards
+            setting_card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Telemetry & Analytics").color(p.text).size(13.5));
+                        ui.label(
+                            RichText::new("Removed permanently. Gorostrap collects and sends zero analytics or telemetry.")
+                                .color(p.muted)
+                                .size(11.5),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        pill_badge(
+                            ui,
+                            "0% TELEMETRY",
+                            p.success,
+                            Color32::from_rgba_unmultiplied(52, 211, 153, 24),
+                        );
+                    });
                 });
             });
-            ui.separator();
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Open-Source Security Guarantee")
-                            .color(p.text)
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.label(
-                        RichText::new("Unobfuscated MIT-licensed Rust. No forced self-updating binaries, no hosts tampering, no anti-debug crashes.")
-                            .color(p.muted)
-                            .size(11.5),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pill_badge(ui, "OPEN SOURCE", p.accent, p.accent_soft);
+            setting_card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Open-Source Security Guarantee")
+                                .color(p.text)
+                                .size(13.5),
+                        );
+                        ui.label(
+                            RichText::new("Unobfuscated MIT-licensed Rust. No forced self-updating binaries, no hosts tampering, no anti-debug crashes.")
+                                .color(p.muted)
+                                .size(11.5),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        pill_badge(ui, "MIT OPEN SOURCE", p.text, p.panel_elevated);
+                    });
                 });
             });
-        });
 
         section_heading(ui, p, "Launch With Roblox");
         card_frame(p).show(ui, |ui| {

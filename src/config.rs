@@ -629,7 +629,7 @@ pub struct ThemeColors {
 
 impl Default for ThemeColors {
     fn default() -> Self {
-        ThemePreset::PitchBlackNeon.colors()
+        ThemePreset::FroststrapFluent.colors()
     }
 }
 
@@ -673,12 +673,12 @@ impl ThemePreset {
             Self::FroststrapFluent => ThemeColors {
                 canvas_hex: "#202020".to_string(),
                 panel_hex: "#2B2B2B".to_string(),
-                border_hex: "#383838".to_string(),
+                border_hex: "#363636".to_string(),
                 text_hex: "#FFFFFF".to_string(),
                 muted_text_hex: "#A6A6A6".to_string(),
-                accent_green_hex: "#D4D4D8".to_string(),
-                accent_emerald_hex: "#A1A1AA".to_string(),
-                button_dark_text_hex: "#141414".to_string(),
+                accent_green_hex: "#DCDCDC".to_string(),
+                accent_emerald_hex: "#B4B4B4".to_string(),
+                button_dark_text_hex: "#181818".to_string(),
                 danger_crimson_hex: "#EF4444".to_string(),
             },
             Self::PitchBlackNeon => ThemeColors {
