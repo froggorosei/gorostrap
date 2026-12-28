@@ -15,10 +15,6 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-    REG_VALUE_TYPE,
-};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_FORMAT,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -331,38 +327,6 @@ pub fn set_own_window_visible(visible: bool) {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
         }
-    }
-}
-
-/// Detects whether Windows Apps are configured to Light mode (`false`) or Dark mode (`true`).
-pub fn is_windows_dark_theme() -> bool {
-    let subkey = HSTRING::from("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let value_name = HSTRING::from("AppsUseLightTheme");
-    let mut hkey = HKEY::default();
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, 0, KEY_READ, &mut hkey) };
-    if status.is_err() {
-        return true;
-    }
-    let mut val_type = REG_VALUE_TYPE::default();
-    let mut data: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let ok = unsafe {
-        RegQueryValueExW(
-            hkey,
-            &value_name,
-            None,
-            Some(&mut val_type),
-            Some(&mut data as *mut u32 as *mut u8),
-            Some(&mut size),
-        )
-    };
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    if ok.is_ok() && val_type == REG_DWORD {
-        data == 0
-    } else {
-        true
     }
 }
 

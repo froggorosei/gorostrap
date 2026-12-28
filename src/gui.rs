@@ -7,11 +7,11 @@
 
 use crate::accounts::{launch_roblox, parse_private_server_url, verify_roblox_cookie};
 use crate::config::{
-    custom_presets_dir, load_accounts, load_private_servers, new_unique_id, save_accounts,
-    save_private_servers, AccentPreset, AccountEntry, AnimationPack, AnimationSlot, AppConfig,
+    custom_presets_dir, load_accounts, load_private_servers, new_unique_id, parse_hex_rgb,
+    save_accounts, save_private_servers, AccountEntry, AnimationPack, AnimationSlot, AppConfig,
     ControlRoomClearLevel, CursorTargetSlot, GpuSafePreset, KeepBodyMode, MeshDetailLevel,
-    MsaaQuality, PrivateServerEntry, ProcessPriorityMode, RenderingMode, TextureQuality, ThemeMode,
-    UniversalSafeMode,
+    MsaaQuality, PrivateServerEntry, ProcessPriorityMode, RenderingMode, TextureQuality,
+    ThemeColors, ThemePreset, UniversalSafeMode,
 };
 use crate::fastflags::{
     apply_fastflags_to_roblox, clear_fastflags_on_disk, compile_effective_flags,
@@ -25,8 +25,9 @@ use crate::gbs::{
 };
 use crate::hardware::{detect_hardware_specs, HardwareSpecs};
 use crate::mods::{
-    apply_all_mods, capture_desktop_cursor_entry, ensure_gorostrap_ico, import_custom_cursor_png,
-    import_custom_font_file, is_roblox_uri_registered_to_gorostrap, register_roblox_uri_protocol,
+    apply_all_mods, capture_desktop_cursor_entry, ensure_gorostrap_ico,
+    generate_gorostrap_icon_rgba, import_custom_cursor_png, import_custom_font_file,
+    is_roblox_uri_registered_to_gorostrap, register_roblox_uri_protocol,
 };
 use crate::optimizer::{
     close_companion_programs, run_roblox_ping_check, sample_live_perf, set_keep_awake,
@@ -40,11 +41,11 @@ use crate::roblox::{
 };
 use crate::tray::{TrayEvent, TrayService};
 use crate::win_util::{
-    is_windows_dark_theme, open_folder_in_explorer, pick_open_file, pick_save_file,
-    set_own_window_visible,
+    open_folder_in_explorer, pick_open_file, pick_save_file, set_own_window_visible,
 };
 use eframe::egui::{
-    self, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit, Vec2,
+    self, Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit,
+    Vec2,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,12 +53,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ============================================================================
-// Theme Palette (Froststrap / Voidstrap Aesthetic)
+// Exact Froststrap-RS Theme Palette
 // ============================================================================
 
 #[derive(Clone, Copy)]
 struct Palette {
-    dark: bool,
     bg: Color32,
     sidebar_bg: Color32,
     panel: Color32,
@@ -66,6 +66,7 @@ struct Palette {
     text: Color32,
     muted: Color32,
     accent: Color32,
+    emerald: Color32,
     accent_soft: Color32,
     accent_text: Color32,
     danger: Color32,
@@ -75,107 +76,28 @@ struct Palette {
 
 impl Palette {
     fn from_config(cfg: &AppConfig) -> Self {
-        let mode = match cfg.settings.theme_mode {
-            ThemeMode::SystemDefault => {
-                if is_windows_dark_theme() {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                }
-            }
-            other => other,
+        let c = |hex: &str, fb: [u8; 3]| {
+            let [r, g, b] = parse_hex_rgb(hex, fb);
+            Color32::from_rgb(r, g, b)
         };
-        let (ar, ag, ab) = cfg.settings.accent_preset.rgb();
-        let accent = Color32::from_rgb(ar, ag, ab);
-        let dark = !matches!(mode, ThemeMode::Light);
-        let accent_soft = Color32::from_rgba_unmultiplied(ar, ag, ab, if dark { 34 } else { 28 });
-        let luma = (ar as u32 * 299 + ag as u32 * 587 + ab as u32 * 114) / 1000;
-        let accent_text = if luma > 145 {
-            Color32::from_rgb(10, 12, 16)
-        } else {
-            Color32::WHITE
-        };
-
-        let (bg, sidebar_bg, panel, panel_elevated, border, text, muted) = match mode {
-            ThemeMode::Dark | ThemeMode::SystemDefault => (
-                Color32::from_rgb(13, 14, 18),
-                Color32::from_rgb(10, 11, 14),
-                Color32::from_rgb(20, 22, 27),
-                Color32::from_rgb(27, 30, 37),
-                Color32::from_rgb(39, 43, 52),
-                Color32::from_rgb(238, 241, 246),
-                Color32::from_rgb(142, 150, 166),
-            ),
-            ThemeMode::Oled => (
-                Color32::from_rgb(4, 4, 6),
-                Color32::from_rgb(0, 0, 0),
-                Color32::from_rgb(12, 12, 16),
-                Color32::from_rgb(20, 20, 26),
-                Color32::from_rgb(34, 34, 44),
-                Color32::from_rgb(240, 240, 245),
-                Color32::from_rgb(138, 140, 154),
-            ),
-            ThemeMode::Catppuccin => (
-                Color32::from_rgb(30, 30, 46),
-                Color32::from_rgb(24, 24, 37),
-                Color32::from_rgb(37, 37, 56),
-                Color32::from_rgb(49, 50, 68),
-                Color32::from_rgb(69, 71, 90),
-                Color32::from_rgb(205, 214, 244),
-                Color32::from_rgb(147, 153, 178),
-            ),
-            ThemeMode::Nord => (
-                Color32::from_rgb(46, 52, 64),
-                Color32::from_rgb(36, 42, 53),
-                Color32::from_rgb(53, 60, 74),
-                Color32::from_rgb(67, 76, 94),
-                Color32::from_rgb(76, 86, 106),
-                Color32::from_rgb(236, 239, 244),
-                Color32::from_rgb(168, 178, 196),
-            ),
-            ThemeMode::Dracula => (
-                Color32::from_rgb(34, 36, 46),
-                Color32::from_rgb(27, 28, 37),
-                Color32::from_rgb(42, 45, 58),
-                Color32::from_rgb(54, 58, 74),
-                Color32::from_rgb(68, 71, 90),
-                Color32::from_rgb(248, 248, 242),
-                Color32::from_rgb(154, 162, 192),
-            ),
-            ThemeMode::Light => (
-                Color32::from_rgb(244, 246, 250),
-                Color32::from_rgb(236, 239, 245),
-                Color32::from_rgb(255, 255, 255),
-                Color32::from_rgb(242, 244, 248),
-                Color32::from_rgb(214, 220, 230),
-                Color32::from_rgb(20, 24, 31),
-                Color32::from_rgb(98, 108, 124),
-            ),
-        };
-
+        let accent = c(&cfg.settings.theme.accent_green_hex, [0, 230, 118]);
+        let emerald = c(&cfg.settings.theme.accent_emerald_hex, [16, 185, 129]);
+        let [ar, ag, ab, _] = accent.to_array();
         Self {
-            dark,
-            bg,
-            sidebar_bg,
-            panel,
-            panel_elevated,
-            border,
-            text,
-            muted,
+            bg: c(&cfg.settings.theme.canvas_hex, [9, 9, 11]),
+            sidebar_bg: Color32::from_rgb(11, 11, 13),
+            panel: c(&cfg.settings.theme.panel_hex, [18, 18, 21]),
+            panel_elevated: Color32::from_rgb(24, 26, 28),
+            border: c(&cfg.settings.theme.border_hex, [31, 36, 33]),
+            text: c(&cfg.settings.theme.text_hex, [243, 244, 246]),
+            muted: c(&cfg.settings.theme.muted_text_hex, [156, 163, 175]),
             accent,
-            accent_soft,
-            accent_text,
-            danger: Color32::from_rgb(220, 38, 38),
-            warning: if dark {
-                Color32::from_rgb(245, 158, 11)
-            } else {
-                Color32::from_rgb(217, 119, 6)
-            },
-            success: if dark {
-                Color32::from_rgb(34, 197, 94)
-            } else {
-                Color32::from_rgb(22, 163, 74)
-            },
+            emerald,
+            accent_soft: Color32::from_rgba_unmultiplied(ar, ag, ab, 22),
+            accent_text: c(&cfg.settings.theme.button_dark_text_hex, [5, 5, 5]),
+            danger: c(&cfg.settings.theme.danger_crimson_hex, [239, 68, 68]),
+            warning: Color32::from_rgb(245, 158, 11),
+            success: accent,
         }
     }
 }
@@ -296,9 +218,11 @@ pub struct GorostrapApp {
     hardware_loaded: Arc<AtomicBool>,
     show_all_hardware: bool,
 
-    // Tab 11: Settings helpers
+    // Tab 11: Settings helpers & Froststrap live theme icon preview
     uri_registered: bool,
     new_close_prog_input: String,
+    icon_preview_tex: Option<egui::TextureHandle>,
+    icon_preview_dirty: bool,
     tray: Option<TrayService>,
     hidden_to_tray: bool,
     allow_real_close: bool,
@@ -326,7 +250,7 @@ impl GorostrapApp {
         let cleanup_stats = measure_cleanup_stats();
         let user_preset_files = list_user_preset_files();
         let uri_registered = is_roblox_uri_registered_to_gorostrap();
-        let ico = ensure_gorostrap_ico(cfg.settings.accent_preset);
+        let ico = ensure_gorostrap_ico(&cfg.settings.theme);
         let tray = Some(TrayService::start(ico));
         let rpc_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -427,6 +351,8 @@ impl GorostrapApp {
             show_all_hardware: false,
             uri_registered,
             new_close_prog_input: String::new(),
+            icon_preview_tex: None,
+            icon_preview_dirty: true,
             tray,
             hidden_to_tray: false,
             allow_real_close: false,
@@ -473,27 +399,40 @@ impl GorostrapApp {
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context, p: &Palette) {
-        let sig = format!("{:?}-{:?}-{}", self.cfg.settings.theme_mode, self.cfg.settings.accent_preset, p.dark);
+        let t = &self.cfg.settings.theme;
+        let sig = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            t.canvas_hex,
+            t.panel_hex,
+            t.border_hex,
+            t.text_hex,
+            t.muted_text_hex,
+            t.accent_green_hex,
+            t.accent_emerald_hex,
+            t.button_dark_text_hex,
+            t.danger_crimson_hex
+        );
         if self.applied_theme_sig == sig {
             return;
         }
         self.applied_theme_sig = sig;
+        self.icon_preview_dirty = true;
 
-        let mut visuals = if p.dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
+        // Exact Froststrap-RS apply_visuals() styling
+        let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = None;
         visuals.panel_fill = p.bg;
         visuals.window_fill = p.panel;
-        visuals.extreme_bg_color = p.sidebar_bg;
-        visuals.faint_bg_color = p.panel_elevated;
+        visuals.extreme_bg_color = Color32::from_rgb(7, 7, 9);
+        visuals.faint_bg_color = Color32::from_rgb(15, 17, 18);
         visuals.window_stroke = Stroke::new(1.0_f32, p.border);
-        visuals.window_corner_radius = CornerRadius::same(10);
-        visuals.selection.bg_fill = p.accent_soft;
+        let [ar, ag, ab, _] = p.accent.to_array();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(ar, ag, ab, 75);
         visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
+        visuals.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
 
         visuals.widgets.noninteractive.bg_fill = p.panel;
+        visuals.widgets.noninteractive.weak_bg_fill = p.panel;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
 
@@ -501,19 +440,16 @@ impl GorostrapApp {
         visuals.widgets.inactive.weak_bg_fill = p.panel_elevated;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
-        visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
-        visuals.widgets.hovered.bg_fill = p.accent_soft;
-        visuals.widgets.hovered.weak_bg_fill = p.accent_soft;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
-        visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 36, 30);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(26, 36, 30);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.emerald);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, p.text);
 
         visuals.widgets.active.bg_fill = p.accent;
-        visuals.widgets.active.weak_bg_fill = p.accent;
+        visuals.widgets.active.weak_bg_fill = p.emerald;
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, p.accent_text);
-        visuals.widgets.active.corner_radius = CornerRadius::same(6);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, p.text);
 
         visuals.slider_trailing_fill = true;
         ctx.set_visuals(visuals);
@@ -727,82 +663,207 @@ impl GorostrapApp {
 }
 
 // ============================================================================
-// Reusable Froststrap / Voidstrap Styled UI Primitives
+// Exact Froststrap-RS Styled UI Primitives (Buttons, Cards, Sliders, Dropdowns)
 // ============================================================================
 
 fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.panel)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::same(14))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(12))
 }
 
+/// Exact Froststrap-RS `green_button`.
 fn accent_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text).color(p.accent_text).strong().size(12.5))
             .fill(p.accent)
-            .stroke(Stroke::new(1.0_f32, p.accent))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(0.0, 28.0)),
+            .stroke(Stroke::new(1.0_f32, p.emerald))
+            .corner_radius(CornerRadius::same(5)),
     )
 }
 
+/// Exact Froststrap-RS `subtle_button`.
 fn subtle_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text).color(p.text).size(12.0))
             .fill(p.panel_elevated)
             .stroke(Stroke::new(1.0_f32, p.border))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(0.0, 28.0)),
+            .corner_radius(CornerRadius::same(5)),
     )
 }
 
+/// Exact Froststrap-RS `crimson_button`.
 fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(12.0))
+        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong().size(12.5))
             .fill(p.danger)
             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(185, 28, 28)))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(0.0, 28.0)),
+            .corner_radius(CornerRadius::same(5)),
     )
 }
 
+/// Exact Froststrap-RS `toggle_slider` (40x20 animated pill switch).
 fn toggle_switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
-    let size = Vec2::new(42.0, 22.0);
-    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let desired_size = Vec2::new(40.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     if ui.is_rect_visible(rect) {
-        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-        let r = rect.height() * 0.5;
-        let track = if *on {
+        let how_on = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let radius = rect.height() * 0.5;
+        let track_fill = if *on {
             p.accent
-        } else if p.dark {
-            Color32::from_rgb(38, 42, 52)
         } else {
-            Color32::from_rgb(203, 211, 224)
+            Color32::from_rgb(34, 38, 36)
         };
-        let stroke = if *on { p.accent } else { p.border };
+        let track_stroke = if *on { p.emerald } else { p.border };
         ui.painter().rect(
             rect,
-            CornerRadius::same(r as u8),
-            track,
-            Stroke::new(1.0_f32, stroke),
+            CornerRadius::same(radius as u8),
+            track_fill,
+            Stroke::new(1.0_f32, track_stroke),
             egui::StrokeKind::Inside,
         );
-        let cx = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
-        let knob = if *on { p.accent_text } else { Color32::WHITE };
+        let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let knob_col = if *on { p.accent_text } else { p.text };
         ui.painter()
-            .circle_filled(egui::pos2(cx, rect.center().y), r - 3.0, knob);
+            .circle_filled(egui::pos2(cx, rect.center().y), radius - 3.0, knob_col);
     }
     resp
 }
 
-/// Clean full-width settings row (title + description on left, pill toggle on right)
-/// with generous padding so text never crowds or clips at smaller window widths.
+/// Exact Froststrap-RS `styled_dropdown`: dark rounded pill button with an elevated
+/// pitch-black popup list and bright neon-green `✓` checkmark beside the active option.
+fn styled_dropdown<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: &str,
+    current: &mut T,
+    options: &[(T, &str)],
+    min_width: f32,
+) -> bool {
+    let popup_id = ui.make_persistent_id(id_salt);
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let current_label = options
+        .iter()
+        .find(|(v, _)| v == current)
+        .map(|(_, l)| *l)
+        .unwrap_or("Custom");
+
+    let chevron = if is_open { "▴" } else { "▾" };
+    let trigger_text = format!("{current_label}   {chevron}");
+
+    let trigger_fill = if is_open {
+        Color32::from_rgb(20, 23, 25)
+    } else {
+        Color32::from_rgb(16, 18, 20)
+    };
+    let trigger_stroke = if is_open {
+        Stroke::new(1.0_f32, p.accent)
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 40))
+    };
+
+    let trigger = egui::Button::new(RichText::new(trigger_text).color(p.text).size(12.0))
+        .fill(trigger_fill)
+        .stroke(trigger_stroke)
+        .corner_radius(CornerRadius::same(7))
+        .min_size(Vec2::new(min_width, 26.0));
+
+    let response = ui.add(trigger);
+    if response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let widest_opt = ui.fonts(|f| {
+        options
+            .iter()
+            .map(|(_, lbl)| {
+                f.layout_no_wrap((*lbl).to_string(), FontId::proportional(12.5), p.text)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+    });
+    let popup_width = min_width
+        .max(response.rect.width())
+        .max(widest_opt + 46.0);
+
+    let [ar, ag, ab, _] = p.accent.to_array();
+    let mut changed = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &response,
+        egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(popup_width);
+            ui.spacing_mut().item_spacing.y = 2.0;
+
+            ScrollArea::vertical()
+                .id_salt((id_salt, "popup_scroll"))
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    let row_w = ui.available_width().max(popup_width);
+                    for &(val, label) in options {
+                        let is_selected = *current == val;
+                        let (row_rect, row_resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 26.0), egui::Sense::click());
+                        if row_resp.hovered() {
+                            ui.painter().rect_filled(
+                                row_rect,
+                                CornerRadius::same(5),
+                                Color32::from_rgb(24, 30, 27),
+                            );
+                        } else if is_selected {
+                            ui.painter().rect_filled(
+                                row_rect,
+                                CornerRadius::same(5),
+                                Color32::from_rgba_unmultiplied(ar, ag, ab, 14),
+                            );
+                        }
+
+                        if is_selected {
+                            ui.painter().text(
+                                egui::pos2(row_rect.left() + 10.0, row_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "✓",
+                                FontId::proportional(13.5),
+                                p.accent,
+                            );
+                        }
+
+                        ui.painter().text(
+                            egui::pos2(row_rect.left() + 28.0, row_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(12.5),
+                            if is_selected {
+                                p.text
+                            } else {
+                                Color32::from_rgb(218, 222, 226)
+                            },
+                        );
+
+                        if row_resp.clicked() {
+                            if *current != val {
+                                *current = val;
+                                changed = true;
+                            }
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
+        },
+    );
+    changed
+}
+
+/// Clean full-width settings row (title + description on left, Froststrap pill slider on right).
 fn setting_toggle_row(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -830,7 +891,7 @@ fn setting_toggle_row(
     changed
 }
 
-/// Clean full-width settings row with a styled ComboBox on the right.
+/// Clean full-width settings row with Froststrap's exact `styled_dropdown` on the right.
 fn setting_dropdown_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -841,12 +902,6 @@ fn setting_dropdown_row<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> bool {
     let mut changed = false;
-    let cur_label = options
-        .iter()
-        .find(|(v, _)| v == current)
-        .map(|(_, l)| *l)
-        .unwrap_or("Custom");
-
     ui.add_space(3.0);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -857,16 +912,9 @@ fn setting_dropdown_row<T: Copy + PartialEq>(
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt(id)
-                .width(198.0)
-                .selected_text(RichText::new(cur_label).size(12.0))
-                .show_ui(ui, |ui| {
-                    for &(val, lbl) in options {
-                        if ui.selectable_value(current, val, lbl).changed() {
-                            changed = true;
-                        }
-                    }
-                });
+            if styled_dropdown(ui, p, id, current, options, 198.0) {
+                changed = true;
+            }
         });
     });
     ui.add_space(3.0);
@@ -1034,7 +1082,7 @@ impl GorostrapApp {
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &Palette) {
         egui::SidePanel::left("gorostrap_sidebar")
             .resizable(false)
-            .exact_width(226.0)
+            .exact_width(225.0)
             .frame(
                 Frame::new()
                     .fill(p.sidebar_bg)
@@ -1042,77 +1090,78 @@ impl GorostrapApp {
                     .inner_margin(Margin::symmetric(12, 14)),
             )
             .show(ctx, |ui| {
-                // Brand block
+                // Exact Froststrap-RS Brand Header
                 ui.horizontal(|ui| {
                     let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(8.0, 30.0), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(10.0, 28.0), egui::Sense::hover());
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(4), p.accent);
-                    ui.add_space(4.0);
+                        .rect_filled(rect, CornerRadius::same(3), p.accent);
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new("GOROSTRAP")
                                 .color(p.text)
                                 .strong()
-                                .size(16.5),
+                                .size(16.0),
                         );
                         ui.label(
-                            RichText::new("OPEN-SOURCE OPTIMIZER")
+                            RichText::new("OPTIMIZATION EDITION")
                                 .color(p.accent)
                                 .monospace()
-                                .size(9.5),
+                                .size(10.0),
                         );
                     });
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
+                // Exact Froststrap-RS Grouped Sidebar Buttons
                 let nav_groups: &[(&str, &[(SidebarTab, &str)])] = &[
                     (
                         "PERFORMANCE",
                         &[
-                            (SidebarTab::FastFlags, "Fast Flags"),
-                            (SidebarTab::FastFlagsSafe, "Fast Flags Safe"),
-                            (SidebarTab::Optimizer, "System Optimizer"),
+                            (SidebarTab::FastFlags, "⚡ Fast Flags"),
+                            (SidebarTab::FastFlagsSafe, "🛡 Fast Flags Safe"),
+                            (SidebarTab::Optimizer, "🚀 System Optimizer"),
                         ],
                     ),
                     (
                         "CLIENT & MODS",
                         &[
-                            (SidebarTab::InGameSettings, "In-Game Settings"),
-                            (SidebarTab::Mods, "Mods"),
-                            (SidebarTab::CustomMods, "Custom Mods"),
+                            (SidebarTab::InGameSettings, "🎛 In-Game Settings"),
+                            (SidebarTab::Mods, "🧱 Mods & Cursors"),
+                            (SidebarTab::CustomMods, "📦 Custom Mods"),
                         ],
                     ),
                     (
                         "ACCOUNTS & SERVERS",
                         &[
-                            (SidebarTab::Accounts, "Accounts"),
-                            (SidebarTab::PrivateServers, "Private Servers"),
+                            (SidebarTab::Accounts, "👥 Accounts"),
+                            (SidebarTab::PrivateServers, "🔒 Private Servers"),
                         ],
                     ),
                     (
                         "SYSTEM",
                         &[
-                            (SidebarTab::Cleanup, "Cleanup"),
-                            (SidebarTab::Hardware, "Hardware"),
-                            (SidebarTab::Settings, "Settings"),
+                            (SidebarTab::Cleanup, "🧹 Cleanup"),
+                            (SidebarTab::Hardware, "🖥 Hardware Specs"),
+                            (SidebarTab::Settings, "🎨 Themes & Settings"),
                         ],
                     ),
                 ];
 
+                let [ar, ag, ab, _] = p.accent.to_array();
                 ScrollArea::vertical()
-                    .id_salt("sidebar_scroll")
-                    .max_height((ui.available_height() - 62.0).max(200.0))
+                    .id_salt("sidebar_nav_scroll")
+                    .max_height((ui.available_height() - 140.0).max(200.0))
                     .show(ui, |ui| {
-                        for (idx, (group, items)) in nav_groups.iter().enumerate() {
-                            if idx > 0 {
-                                ui.add_space(8.0);
+                        for (g_idx, (group_title, items)) in nav_groups.iter().enumerate() {
+                            if g_idx > 0 {
+                                ui.add_space(7.0);
                             }
                             ui.label(
-                                RichText::new(*group)
+                                RichText::new(*group_title)
                                     .color(p.muted)
                                     .strong()
                                     .size(9.5),
@@ -1120,79 +1169,27 @@ impl GorostrapApp {
                             ui.add_space(3.0);
                             for &(tab, label) in *items {
                                 let selected = self.active_tab == tab;
-                                let badge_count: Option<usize> = match tab {
-                                    SidebarTab::FastFlags => {
-                                        let n = self.cfg.fast_flags.custom_flags.len();
-                                        (n > 0).then_some(n)
-                                    }
-                                    SidebarTab::Accounts => {
-                                        let n = self.accounts.len();
-                                        (n > 0).then_some(n)
-                                    }
-                                    SidebarTab::PrivateServers => {
-                                        let n = self.private_servers.len();
-                                        (n > 0).then_some(n)
-                                    }
-                                    _ => None,
+                                let fill = if selected {
+                                    Color32::from_rgba_unmultiplied(ar, ag, ab, 22)
+                                } else {
+                                    Color32::TRANSPARENT
                                 };
+                                let stroke = if selected {
+                                    Stroke::new(1.0_f32, p.accent)
+                                } else {
+                                    Stroke::NONE
+                                };
+                                let text_color = if selected { p.accent } else { p.text };
 
-                                let desired = Vec2::new(ui.available_width(), 32.0);
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(desired, egui::Sense::click());
-                                if ui.is_rect_visible(rect) {
-                                    let hovered = resp.hovered();
-                                    let bg = if selected {
-                                        p.accent_soft
-                                    } else if hovered {
-                                        p.panel_elevated
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    let border = if selected {
-                                        Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55))
-                                    } else {
-                                        Stroke::NONE
-                                    };
-                                    ui.painter().rect(
-                                        rect,
-                                        CornerRadius::same(7),
-                                        bg,
-                                        border,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    // Crisp Froststrap / Voidstrap left accent pill on active tab
-                                    if selected {
-                                        let bar = egui::Rect::from_min_size(
-                                            egui::pos2(rect.left() + 3.0, rect.top() + 6.0),
-                                            Vec2::new(3.5, rect.height() - 12.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            bar,
-                                            CornerRadius::same(2),
-                                            p.accent,
-                                        );
-                                    }
-                                    let text_col = if selected { p.accent } else { p.text };
-                                    ui.painter().text(
-                                        egui::pos2(rect.left() + 14.0, rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        label,
-                                        egui::FontId::proportional(13.0),
-                                        text_col,
-                                    );
-                                    if let Some(cnt) = badge_count {
-                                        let cnt_str = cnt.to_string();
-                                        ui.painter().text(
-                                            egui::pos2(rect.right() - 10.0, rect.center().y),
-                                            egui::Align2::RIGHT_CENTER,
-                                            cnt_str,
-                                            egui::FontId::monospace(10.5),
-                                            if selected { p.accent } else { p.muted },
-                                        );
-                                    }
-                                }
+                                let btn = egui::Button::new(
+                                    RichText::new(label).color(text_color).size(12.2).strong(),
+                                )
+                                .min_size(Vec2::new(ui.available_width(), 29.0))
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(6));
 
-                                if resp.clicked() {
+                                if ui.add(btn).clicked() {
                                     self.active_tab = tab;
                                     if tab != SidebarTab::FastFlags {
                                         self.ff_editor_open = false;
@@ -1203,29 +1200,76 @@ impl GorostrapApp {
                                         self.user_preset_files = list_user_preset_files();
                                     }
                                 }
+                                ui.add_space(2.5);
                             }
                         }
                     });
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "v{} • MIT Open Source",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .color(p.muted)
-                        .size(10.5),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "RAM: {}% ({:.1} GB free)",
-                            self.live_perf.ram_used_pct, self.live_perf.ram_avail_gb
-                        ))
-                        .color(p.muted)
-                        .monospace()
-                        .size(10.5),
-                    );
-                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Exact Froststrap-RS Compact Status Card in Sidebar
+                Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("BOOTSTRAPPER STATUS")
+                                .color(p.muted)
+                                .size(10.0)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        if self.installed_roblox.is_some() {
+                            ui.label(
+                                RichText::new("● Roblox: FOUND")
+                                    .color(p.accent)
+                                    .monospace()
+                                    .size(11.0),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("⚠ Roblox: NOT FOUND")
+                                    .color(p.danger)
+                                    .monospace()
+                                    .strong()
+                                    .size(11.0),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "● Running: {} ({:.0} MB)",
+                                self.live_perf.roblox_count, self.live_perf.roblox_total_mb
+                            ))
+                            .color(if self.live_perf.roblox_count > 0 {
+                                p.accent
+                            } else {
+                                p.muted
+                            })
+                            .monospace()
+                            .size(10.5),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "● RAM: {}% ({:.1} GB free)",
+                                self.live_perf.ram_used_pct, self.live_perf.ram_avail_gb
+                            ))
+                            .color(p.muted)
+                            .monospace()
+                            .size(10.5),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "v{} • MIT Open Source",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .color(p.muted)
+                            .size(10.0),
+                        );
+                    });
             });
     }
 
@@ -1543,38 +1587,40 @@ impl GorostrapApp {
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cur = if self.cfg.fast_flags.override_graphics_quality == 0 {
-                        "Auto".to_string()
-                    } else {
-                        format!("Level {}", self.cfg.fast_flags.override_graphics_quality)
-                    };
-                    egui::ComboBox::from_id_salt("ff_override_gfx")
-                        .width(195.0)
-                        .selected_text(cur)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(
-                                    &mut self.cfg.fast_flags.override_graphics_quality,
-                                    0,
-                                    "Auto",
-                                )
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            for lvl in 1..=21u8 {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.cfg.fast_flags.override_graphics_quality,
-                                        lvl,
-                                        format!("Level {lvl}"),
-                                    )
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            }
-                        });
+                    const GFX_OPTIONS: &[(u8, &str)] = &[
+                        (0, "Auto"),
+                        (1, "Level 1"),
+                        (2, "Level 2"),
+                        (3, "Level 3"),
+                        (4, "Level 4"),
+                        (5, "Level 5"),
+                        (6, "Level 6"),
+                        (7, "Level 7"),
+                        (8, "Level 8"),
+                        (9, "Level 9"),
+                        (10, "Level 10"),
+                        (11, "Level 11"),
+                        (12, "Level 12"),
+                        (13, "Level 13"),
+                        (14, "Level 14"),
+                        (15, "Level 15"),
+                        (16, "Level 16"),
+                        (17, "Level 17"),
+                        (18, "Level 18"),
+                        (19, "Level 19"),
+                        (20, "Level 20"),
+                        (21, "Level 21"),
+                    ];
+                    if styled_dropdown(
+                        ui,
+                        p,
+                        "ff_override_gfx",
+                        &mut self.cfg.fast_flags.override_graphics_quality,
+                        GFX_OPTIONS,
+                        198.0,
+                    ) {
+                        dirty = true;
+                    }
                 });
             });
             ui.separator();
@@ -2533,34 +2579,29 @@ impl GorostrapApp {
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cur = if self.gbs.start_quality == 0 {
-                        "Automatic".to_string()
-                    } else {
-                        format!("Manual Level {}", self.gbs.start_quality)
-                    };
-                    egui::ComboBox::from_id_salt("gbs_start_quality")
-                        .width(195.0)
-                        .selected_text(cur)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(&mut self.gbs.start_quality, 0, "Automatic")
-                                .changed()
-                            {
-                                self.gbs.max_quality = false;
-                            }
-                            for lvl in 1..=10u32 {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.gbs.start_quality,
-                                        lvl,
-                                        format!("Manual Level {lvl}"),
-                                    )
-                                    .changed()
-                                {
-                                    self.gbs.max_quality = lvl == 10;
-                                }
-                            }
-                        });
+                    const GBS_QUAL_OPTIONS: &[(u32, &str)] = &[
+                        (0, "Automatic"),
+                        (1, "Manual Level 1"),
+                        (2, "Manual Level 2"),
+                        (3, "Manual Level 3"),
+                        (4, "Manual Level 4"),
+                        (5, "Manual Level 5"),
+                        (6, "Manual Level 6"),
+                        (7, "Manual Level 7"),
+                        (8, "Manual Level 8"),
+                        (9, "Manual Level 9"),
+                        (10, "Manual Level 10"),
+                    ];
+                    if styled_dropdown(
+                        ui,
+                        p,
+                        "gbs_start_quality",
+                        &mut self.gbs.start_quality,
+                        GBS_QUAL_OPTIONS,
+                        198.0,
+                    ) {
+                        self.gbs.max_quality = self.gbs.start_quality == 10;
+                    }
                 });
             });
             ui.separator();
@@ -2694,25 +2735,16 @@ impl GorostrapApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("cursor_slot_dd")
-                        .width(210.0)
-                        .selected_text(
-                            CursorTargetSlot::ALL
-                                .iter()
-                                .find(|(v, _)| *v == self.cfg.mods.cursor_slot)
-                                .map(|(_, l)| *l)
-                                .unwrap_or("All Cursors"),
-                        )
-                        .show_ui(ui, |ui| {
-                            for &(slot, lbl) in CursorTargetSlot::ALL {
-                                if ui
-                                    .selectable_value(&mut self.cfg.mods.cursor_slot, slot, lbl)
-                                    .changed()
-                                {
-                                    dirty = true;
-                                }
-                            }
-                        });
+                    if styled_dropdown(
+                        ui,
+                        p,
+                        "cursor_slot_dd",
+                        &mut self.cfg.mods.cursor_slot,
+                        CursorTargetSlot::ALL,
+                        215.0,
+                    ) {
+                        dirty = true;
+                    }
                 });
             });
 
@@ -2922,26 +2954,26 @@ impl GorostrapApp {
                         for (idx, row) in self.cfg.mods.blox_fruits_overrides.iter_mut().enumerate()
                         {
                             ui.label(RichText::new(&row.action_name).color(p.text).size(12.5));
-                            egui::ComboBox::from_id_salt(("bf_pack", idx))
-                                .width(150.0)
-                                .selected_text(row.pack.label())
-                                .show_ui(ui, |ui| {
-                                    for &(pk, lbl) in AnimationPack::ALL {
-                                        if ui.selectable_value(&mut row.pack, pk, lbl).changed() {
-                                            dirty = true;
-                                        }
-                                    }
-                                });
-                            egui::ComboBox::from_id_salt(("bf_slot", idx))
-                                .width(110.0)
-                                .selected_text(format!("{:?}", row.slot))
-                                .show_ui(ui, |ui| {
-                                    for &(sl, lbl) in AnimationSlot::ALL {
-                                        if ui.selectable_value(&mut row.slot, sl, lbl).changed() {
-                                            dirty = true;
-                                        }
-                                    }
-                                });
+                            if styled_dropdown(
+                                ui,
+                                p,
+                                &format!("bf_pack_{idx}"),
+                                &mut row.pack,
+                                AnimationPack::ALL,
+                                152.0,
+                            ) {
+                                dirty = true;
+                            }
+                            if styled_dropdown(
+                                ui,
+                                p,
+                                &format!("bf_slot_{idx}"),
+                                &mut row.slot,
+                                AnimationSlot::ALL,
+                                110.0,
+                            ) {
+                                dirty = true;
+                            }
                             ui.end_row();
                         }
                     });
@@ -3542,60 +3574,146 @@ impl GorostrapApp {
     fn render_settings_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut dirty = false;
 
-        section_heading(ui, p, "Appearance");
+        // Refresh live 48x48 Froststrap-style theme icon preview when theme changes
+        if self.icon_preview_dirty {
+            self.icon_preview_dirty = false;
+            let (w, h, rgba) = generate_gorostrap_icon_rgba(&self.cfg.settings.theme);
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            self.icon_preview_tex = Some(ui.ctx().load_texture(
+                "gorostrap_themed_icon_preview",
+                img,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+
+        // Exact Froststrap-RS "THEMES & GOROSTRAP ICON" Card
         card_frame(p).show(ui, |ui| {
-            dirty |= setting_dropdown_row(
-                ui,
-                p,
-                "set_theme_mode",
-                "Global Theme",
-                "Pick from Froststrap Dark, OLED Pitch Black, Catppuccin, Nord, Dracula, Light, or System.",
-                &mut self.cfg.settings.theme_mode,
-                ThemeMode::ALL,
-            );
-            ui.separator();
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Accent Color").color(p.text).strong().size(13.0));
-                    ui.label(
-                        RichText::new("Click a color swatch to customize Gorostrap's highlight accent.")
-                            .color(p.muted)
-                            .size(11.5),
-                    );
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("THEMES & GOROSTRAP ICON")
+                        .color(p.accent)
+                        .strong()
+                        .size(13.5),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for &(preset, name) in AccentPreset::ALL.iter().rev() {
-                        let (r, g, b) = preset.rgb();
-                        let col = Color32::from_rgb(r, g, b);
-                        let selected = self.cfg.settings.accent_preset == preset;
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            ui.painter().circle_filled(rect.center(), 9.0, col);
-                            if selected {
-                                ui.painter().circle_stroke(
-                                    rect.center(),
-                                    10.5,
-                                    Stroke::new(2.0_f32, p.text),
-                                );
-                            }
-                        }
-                        if resp.on_hover_text(name).clicked() {
-                            self.cfg.settings.accent_preset = preset;
-                            let _ = ensure_gorostrap_ico(preset);
-                            dirty = true;
-                        }
+                    if subtle_button(ui, p, "↺ Reset Theme").clicked() {
+                        self.cfg.settings.theme = ThemeColors::default();
+                        let _ = ensure_gorostrap_ico(&self.cfg.settings.theme);
+                        self.icon_preview_dirty = true;
+                        dirty = true;
                     }
                 });
             });
-            ui.add_space(3.0);
+            ui.label(
+                RichText::new(
+                    "Pick a 1-click Froststrap theme preset below or fine-tune any hex color manually. Gorostrap's window, tray, and Roblox icons automatically match your active theme.",
+                )
+                .color(p.muted)
+                .size(11.0),
+            );
+            ui.add_space(6.0);
+
+            // Exact Froststrap-RS 1-Click Theme Presets Row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Presets:").color(p.text).strong().size(11.5));
+                for &preset in ThemePreset::ALL {
+                    let tc = preset.colors();
+                    let [r, g, b] = parse_hex_rgb(&tc.accent_green_hex, [0, 230, 118]);
+                    let swatch = Color32::from_rgb(r, g, b);
+                    let is_active = self
+                        .cfg
+                        .settings
+                        .theme
+                        .accent_green_hex
+                        .eq_ignore_ascii_case(&tc.accent_green_hex)
+                        && self
+                            .cfg
+                            .settings
+                            .theme
+                            .canvas_hex
+                            .eq_ignore_ascii_case(&tc.canvas_hex);
+                    let btn = egui::Button::new(
+                        RichText::new(format!("● {}", preset.label()))
+                            .color(if is_active { swatch } else { p.text })
+                            .strong()
+                            .size(11.5),
+                    )
+                    .fill(if is_active {
+                        Color32::from_rgb(22, 26, 28)
+                    } else {
+                        p.panel_elevated
+                    })
+                    .stroke(Stroke::new(
+                        if is_active { 1.4_f32 } else { 1.0_f32 },
+                        if is_active { swatch } else { p.border },
+                    ))
+                    .corner_radius(CornerRadius::same(5));
+                    if ui.add(btn).clicked() {
+                        self.cfg.settings.theme = tc;
+                        let _ = ensure_gorostrap_ico(&self.cfg.settings.theme);
+                        self.icon_preview_dirty = true;
+                        dirty = true;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // Live 48x48 Theme-Matched Icon Preview
+                Frame::new()
+                    .fill(Color32::from_rgb(7, 8, 10))
+                    .stroke(Stroke::new(1.5_f32, p.accent))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(5))
+                    .show(ui, |ui| {
+                        if let Some(ref tex) = self.icon_preview_tex {
+                            ui.image((tex.id(), Vec2::new(48.0, 48.0)));
+                        } else {
+                            ui.allocate_exact_size(Vec2::new(48.0, 48.0), egui::Sense::hover());
+                        }
+                    });
+
+                ui.add_space(10.0);
+
+                ui.vertical(|ui| {
+                    let mut color_edited = false;
+                    let mut edit_hex = |ui: &mut egui::Ui, label: &str, hex: &mut String| {
+                        let rgb = parse_hex_rgb(hex, [0, 230, 118]);
+                        let mut srgb = [rgb[0], rgb[1], rgb[2]];
+                        ui.label(RichText::new(label).color(p.muted).size(11.0));
+                        if ui.color_edit_button_srgb(&mut srgb).changed() {
+                            *hex = format!("#{:02X}{:02X}{:02X}", srgb[0], srgb[1], srgb[2]);
+                            color_edited = true;
+                        }
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        edit_hex(ui, "Accent:", &mut self.cfg.settings.theme.accent_green_hex);
+                        edit_hex(ui, "Secondary:", &mut self.cfg.settings.theme.accent_emerald_hex);
+                        edit_hex(ui, "Canvas:", &mut self.cfg.settings.theme.canvas_hex);
+                        edit_hex(ui, "Panel:", &mut self.cfg.settings.theme.panel_hex);
+                        edit_hex(ui, "Border:", &mut self.cfg.settings.theme.border_hex);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        edit_hex(ui, "Text:", &mut self.cfg.settings.theme.text_hex);
+                        edit_hex(ui, "Muted:", &mut self.cfg.settings.theme.muted_text_hex);
+                        edit_hex(ui, "Btn Text:", &mut self.cfg.settings.theme.button_dark_text_hex);
+                        edit_hex(ui, "Danger:", &mut self.cfg.settings.theme.danger_crimson_hex);
+                    });
+                    if color_edited {
+                        let _ = ensure_gorostrap_ico(&self.cfg.settings.theme);
+                        self.icon_preview_dirty = true;
+                        dirty = true;
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
             ui.separator();
             dirty |= setting_toggle_row(
                 ui,
                 p,
                 "Replace The Roblox Icon",
-                "Apply Gorostrap's icon to the Roblox window and taskbar entry when Roblox launches.",
+                "Apply Gorostrap's theme-matched icon to the Roblox window and taskbar entry when Roblox launches.",
                 &mut self.cfg.settings.replace_roblox_icon,
             );
         });

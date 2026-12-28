@@ -58,8 +58,8 @@ fn main() {
     }
 
     // Prepare window icon and `.ico` emblem for taskbar/tray/Roblox icon replacement
-    let _ = ensure_gorostrap_ico(cfg.settings.accent_preset);
-    let (w, h, rgba) = generate_gorostrap_icon_rgba(cfg.settings.accent_preset);
+    let _ = ensure_gorostrap_ico(&cfg.settings.theme);
+    let (w, h, rgba) = generate_gorostrap_icon_rgba(&cfg.settings.theme);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

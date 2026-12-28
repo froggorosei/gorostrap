@@ -350,7 +350,7 @@ pub async fn launch_roblox(
         apply_post_launch_optimizations(pid, &cfg_clone);
 
         if cfg_clone.settings.replace_roblox_icon {
-            if let Some(ico) = ensure_gorostrap_ico(cfg_clone.settings.accent_preset) {
+            if let Some(ico) = ensure_gorostrap_ico(&cfg_clone.settings.theme) {
                 for _ in 0..12 {
                     if crate::win_util::apply_window_icon_to_pid(pid, &ico) > 0 {
                         break;

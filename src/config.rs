@@ -609,74 +609,152 @@ impl Default for OptimizerConfig {
 // Launcher Settings (Tab 11)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ThemeMode {
-    #[default]
-    Dark,
-    Oled,
-    Catppuccin,
-    Nord,
-    Dracula,
-    Light,
-    SystemDefault,
+// ============================================================================
+// Froststrap-RS Exact ThemeColors & 1-Click Theme Presets
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeColors {
+    pub canvas_hex: String,
+    pub panel_hex: String,
+    pub border_hex: String,
+    pub text_hex: String,
+    pub muted_text_hex: String,
+    pub accent_green_hex: String,
+    pub accent_emerald_hex: String,
+    pub button_dark_text_hex: String,
+    pub danger_crimson_hex: String,
 }
 
-impl ThemeMode {
-    pub const ALL: &'static [(Self, &'static str)] = &[
-        (Self::Dark, "Dark (Froststrap)"),
-        (Self::Oled, "OLED Pitch Black"),
-        (Self::Catppuccin, "Catppuccin Mocha"),
-        (Self::Nord, "Nord"),
-        (Self::Dracula, "Dracula"),
-        (Self::Light, "Light"),
-        (Self::SystemDefault, "System default"),
-    ];
+impl Default for ThemeColors {
+    fn default() -> Self {
+        ThemePreset::PitchBlackNeon.colors()
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum AccentPreset {
-    #[default]
-    Emerald,
-    FrostCyan,
-    VoidViolet,
-    SkyBlue,
-    TealMint,
-    Crimson,
-    Amber,
-    RosePink,
+/// Exact 1-click theme presets matching Froststrap-RS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePreset {
+    PitchBlackNeon,
+    MidnightCyan,
+    CrimsonEsports,
+    OledMonochrome,
+    AmethystPurple,
+    AmberGold,
 }
 
-impl AccentPreset {
-    pub const ALL: &'static [(Self, &'static str)] = &[
-        (Self::Emerald, "Emerald"),
-        (Self::FrostCyan, "Frost Cyan"),
-        (Self::VoidViolet, "Void Violet"),
-        (Self::SkyBlue, "Sky Blue"),
-        (Self::TealMint, "Teal Mint"),
-        (Self::Crimson, "Crimson"),
-        (Self::Amber, "Amber Gold"),
-        (Self::RosePink, "Rose"),
+impl ThemePreset {
+    pub const ALL: &'static [Self] = &[
+        Self::PitchBlackNeon,
+        Self::MidnightCyan,
+        Self::CrimsonEsports,
+        Self::OledMonochrome,
+        Self::AmethystPurple,
+        Self::AmberGold,
     ];
 
-    pub fn rgb(self) -> (u8, u8, u8) {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Emerald => (34, 197, 94),
-            Self::FrostCyan => (56, 189, 248),
-            Self::VoidViolet => (168, 85, 247),
-            Self::SkyBlue => (108, 164, 245),
-            Self::TealMint => (79, 224, 166),
-            Self::Crimson => (239, 68, 68),
-            Self::Amber => (245, 158, 11),
-            Self::RosePink => (244, 114, 182),
+            Self::PitchBlackNeon => "Pitch-Black Neon",
+            Self::MidnightCyan => "Midnight Cyan",
+            Self::CrimsonEsports => "Crimson Esports",
+            Self::OledMonochrome => "OLED Mono",
+            Self::AmethystPurple => "Amethyst",
+            Self::AmberGold => "Amber Gold",
         }
+    }
+
+    pub fn colors(self) -> ThemeColors {
+        match self {
+            Self::PitchBlackNeon => ThemeColors {
+                canvas_hex: "#09090B".to_string(),
+                panel_hex: "#121215".to_string(),
+                border_hex: "#1F2421".to_string(),
+                text_hex: "#F3F4F6".to_string(),
+                muted_text_hex: "#9CA3AF".to_string(),
+                accent_green_hex: "#00E676".to_string(),
+                accent_emerald_hex: "#10B981".to_string(),
+                button_dark_text_hex: "#050505".to_string(),
+                danger_crimson_hex: "#EF4444".to_string(),
+            },
+            Self::MidnightCyan => ThemeColors {
+                canvas_hex: "#070B12".to_string(),
+                panel_hex: "#0F1724".to_string(),
+                border_hex: "#1E2D42".to_string(),
+                text_hex: "#F1F5F9".to_string(),
+                muted_text_hex: "#94A3B8".to_string(),
+                accent_green_hex: "#00E5FF".to_string(),
+                accent_emerald_hex: "#06B6D4".to_string(),
+                button_dark_text_hex: "#041016".to_string(),
+                danger_crimson_hex: "#F43F5E".to_string(),
+            },
+            Self::CrimsonEsports => ThemeColors {
+                canvas_hex: "#0B090A".to_string(),
+                panel_hex: "#161113".to_string(),
+                border_hex: "#2D1D22".to_string(),
+                text_hex: "#F9FAFB".to_string(),
+                muted_text_hex: "#A1A1AA".to_string(),
+                accent_green_hex: "#FF3B5C".to_string(),
+                accent_emerald_hex: "#E11D48".to_string(),
+                button_dark_text_hex: "#FFFFFF".to_string(),
+                danger_crimson_hex: "#DC2626".to_string(),
+            },
+            Self::OledMonochrome => ThemeColors {
+                canvas_hex: "#000000".to_string(),
+                panel_hex: "#0D0D0F".to_string(),
+                border_hex: "#242428".to_string(),
+                text_hex: "#FFFFFF".to_string(),
+                muted_text_hex: "#A1A1AA".to_string(),
+                accent_green_hex: "#E4E4E7".to_string(),
+                accent_emerald_hex: "#A1A1AA".to_string(),
+                button_dark_text_hex: "#09090B".to_string(),
+                danger_crimson_hex: "#EF4444".to_string(),
+            },
+            Self::AmethystPurple => ThemeColors {
+                canvas_hex: "#0B0812".to_string(),
+                panel_hex: "#151021".to_string(),
+                border_hex: "#291E40".to_string(),
+                text_hex: "#F5F3FF".to_string(),
+                muted_text_hex: "#A78BFA".to_string(),
+                accent_green_hex: "#C084FC".to_string(),
+                accent_emerald_hex: "#A855F7".to_string(),
+                button_dark_text_hex: "#0B0514".to_string(),
+                danger_crimson_hex: "#F43F5E".to_string(),
+            },
+            Self::AmberGold => ThemeColors {
+                canvas_hex: "#0C0A06".to_string(),
+                panel_hex: "#17130C".to_string(),
+                border_hex: "#2E2517".to_string(),
+                text_hex: "#FEFCE8".to_string(),
+                muted_text_hex: "#A8A29E".to_string(),
+                accent_green_hex: "#FBBF24".to_string(),
+                accent_emerald_hex: "#F59E0B".to_string(),
+                button_dark_text_hex: "#110B03".to_string(),
+                danger_crimson_hex: "#EF4444".to_string(),
+            },
+        }
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
+    let cleaned = hex.trim().trim_start_matches('#');
+    if cleaned.len() != 6 || !cleaned.is_ascii() {
+        return fallback;
+    }
+    let r = u8::from_str_radix(&cleaned[0..2], 16);
+    let g = u8::from_str_radix(&cleaned[2..4], 16);
+    let b = u8::from_str_radix(&cleaned[4..6], 16);
+    match (r, g, b) {
+        (Ok(r), Ok(g), Ok(b)) => [r, g, b],
+        _ => fallback,
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsConfig {
-    pub theme_mode: ThemeMode,
-    pub accent_preset: AccentPreset,
+    pub theme: ThemeColors,
     pub replace_roblox_icon: bool,
     pub clear_cache_on_launch: bool,
     pub close_bg_roblox_on_exit: bool,
@@ -692,15 +770,13 @@ pub struct SettingsConfig {
 impl Default for SettingsConfig {
     fn default() -> Self {
         Self {
-            theme_mode: ThemeMode::Dark,
-            accent_preset: AccentPreset::Emerald,
+            theme: ThemeColors::default(),
             replace_roblox_icon: true,
             clear_cache_on_launch: false,
             close_bg_roblox_on_exit: false,
             hide_to_tray_on_launch: false,
             close_to_tray: false,
             discord_rpc: false,
-            // Generic open-source Discord RPC client ID (users can replace with their own app ID)
             discord_app_id: "1314658932807106651".to_string(),
             anti_afk: false,
             launch_with_roblox: Vec::new(),

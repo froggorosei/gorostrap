@@ -6,7 +6,8 @@
 
 use crate::config::{
     app_ico_path, atomic_write_string, backups_dir, cursors_dir, fonts_dir, new_unique_id,
-    AccentPreset, AppConfig, CursorTargetSlot, SavedCursor, SavedFont, UniversalSafeMode,
+    parse_hex_rgb, AppConfig, CursorTargetSlot, SavedCursor, SavedFont, ThemeColors,
+    UniversalSafeMode,
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 use std::fs;
@@ -22,10 +23,11 @@ use windows::Win32::System::Registry::{
 // Gorostrap App & Window Icon Generator (RGBA + .ICO)
 // ============================================================================
 
-/// Generates a clean, crisp geometric "G" emblem in RGBA for window & taskbar icons.
-pub fn generate_gorostrap_icon_rgba(accent: AccentPreset) -> (u32, u32, Vec<u8>) {
+/// Generates a crisp theme-matched geometric "G" emblem in RGBA for window, preview, and taskbar icons.
+pub fn generate_gorostrap_icon_rgba(theme: &ThemeColors) -> (u32, u32, Vec<u8>) {
     let size = 64u32;
-    let (ar, ag, ab) = accent.rgb();
+    let [ar, ag, ab] = parse_hex_rgb(&theme.accent_green_hex, [0, 230, 118]);
+    let [cr, cg, cb] = parse_hex_rgb(&theme.canvas_hex, [9, 9, 11]);
     let mut img = RgbaImage::from_pixel(size, size, Rgba([0, 0, 0, 0]));
     let cx = 31.5_f32;
     let cy = 31.5_f32;
@@ -34,7 +36,6 @@ pub fn generate_gorostrap_icon_rgba(accent: AccentPreset) -> (u32, u32, Vec<u8>)
         for x in 0..size {
             let dx = x as f32 - cx;
             let dy = y as f32 - cy;
-            // Rounded square shield background
             let rx = dx.abs().max(dy.abs());
             let corner_dist = ((dx.abs() - 20.0).max(0.0).powi(2)
                 + (dy.abs() - 20.0).max(0.0).powi(2))
@@ -44,15 +45,13 @@ pub fn generate_gorostrap_icon_rgba(accent: AccentPreset) -> (u32, u32, Vec<u8>)
                 if border {
                     img.put_pixel(x, y, Rgba([ar, ag, ab, 255]));
                 } else {
-                    // Subtle top-to-bottom obsidian gradient
                     let t = y as f32 / size as f32;
-                    let r = (18.0 + (1.0 - t) * 14.0) as u8;
-                    let g = (20.0 + (1.0 - t) * 16.0) as u8;
-                    let b = (25.0 + (1.0 - t) * 20.0) as u8;
+                    let r = (cr as f32 + (1.0 - t) * 14.0).min(255.0) as u8;
+                    let g = (cg as f32 + (1.0 - t) * 16.0).min(255.0) as u8;
+                    let b = (cb as f32 + (1.0 - t) * 18.0).min(255.0) as u8;
                     img.put_pixel(x, y, Rgba([r, g, b, 255]));
                 }
 
-                // Stylized "G" ring + horizontal bar
                 let dist = (dx * dx + dy * dy).sqrt();
                 let in_ring = (11.5..=17.5).contains(&dist);
                 let gap = dx > 4.0 && dy < -2.0 && dy > -14.0;
@@ -67,8 +66,8 @@ pub fn generate_gorostrap_icon_rgba(accent: AccentPreset) -> (u32, u32, Vec<u8>)
 }
 
 /// Encodes a 64x64 RGBA buffer as a PNG-embedded Windows `.ico` file on disk.
-pub fn ensure_gorostrap_ico(accent: AccentPreset) -> Option<PathBuf> {
-    let (w, h, rgba) = generate_gorostrap_icon_rgba(accent);
+pub fn ensure_gorostrap_ico(theme: &ThemeColors) -> Option<PathBuf> {
+    let (w, h, rgba) = generate_gorostrap_icon_rgba(theme);
     let img = RgbaImage::from_raw(w, h, rgba)?;
     let mut png_bytes = Vec::new();
     img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
