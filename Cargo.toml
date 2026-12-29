@@ -1,9 +1,12 @@
 [package]
 name = "gorostrap"
-version = "1.0.0"
+version = "1.0.5"
 edition = "2021"
 license = "MIT"
 description = "Open-source, zero-telemetry, optimization-focused Windows Roblox bootstrapper written in Rust"
+
+[build-dependencies]
+winresource = "0.1"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
