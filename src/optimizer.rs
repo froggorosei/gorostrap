@@ -34,6 +34,10 @@ use windows::Win32::System::Threading::{
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, ProcessPowerThrottling,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 // Standard Windows High Performance Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
 const HIGH_PERF_SCHEME_GUID: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
@@ -267,6 +271,63 @@ pub fn set_keep_awake(enabled: bool) {
     }
 }
 
+/// Checks whether the currently focused Windows foreground window belongs to `RobloxPlayerBeta.exe`.
+pub fn is_roblox_foreground_window() -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut fg_pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+    }
+    fg_pid != 0 && list_roblox_pids().contains(&fg_pid)
+}
+
+/// Sends a harmless net-zero pixel mouse nudge (+1px then -1px) via Win32 `SendInput`
+/// so Roblox resets its 20-minute inactivity kick timer without typing or shifting aim.
+pub fn send_anti_afk_nudge(only_when_focused: bool) -> Result<bool, String> {
+    if list_roblox_pids().is_empty() {
+        return Ok(false);
+    }
+    if only_when_focused && !is_roblox_foreground_window() {
+        return Ok(false);
+    }
+
+    let make_move = |dx: i32| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    let nudge_right = [make_move(1)];
+    let nudge_back = [make_move(-1)];
+    let size = std::mem::size_of::<INPUT>() as i32;
+
+    let sent1 = unsafe { SendInput(&nudge_right, size) };
+    std::thread::sleep(Duration::from_millis(35));
+    let sent2 = unsafe { SendInput(&nudge_back, size) };
+
+    if sent1 == 0 && sent2 == 0 {
+        Err("Windows blocked SendInput (target window may be elevated).".to_string())
+    } else {
+        Ok(true)
+    }
+}
+
+/// Clamps the Anti-AFK nudge interval into a safe range (60s..=1080s, under Roblox's 20-min kick).
+pub fn clamp_anti_afk_interval_secs(secs: u32) -> u32 {
+    secs.clamp(60, 1080)
+}
+
 /// Closes programs listed in Settings -> Close With Roblox.
 pub fn close_companion_programs(cfg: &AppConfig) -> usize {
     let mut closed = 0usize;
@@ -453,5 +514,17 @@ impl DiscordRpcClient {
     pub fn disconnect(&mut self) {
         self.pipe = None;
         self.app_id.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_anti_afk_intervals_safely() {
+        assert_eq!(clamp_anti_afk_interval_secs(10), 60);
+        assert_eq!(clamp_anti_afk_interval_secs(600), 600);
+        assert_eq!(clamp_anti_afk_interval_secs(5000), 1080);
     }
 }

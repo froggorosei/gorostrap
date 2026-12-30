@@ -8,8 +8,11 @@ use crate::fastflags::{apply_fastflags_to_roblox, ScannedFlagsCache};
 use crate::mods::{apply_all_mods, ensure_gorostrap_ico};
 use crate::optimizer::{apply_post_launch_optimizations, apply_pre_launch_optimizations};
 use crate::roblox::find_installed_roblox;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH, COOKIE, ORIGIN, REFERER, USER_AGENT};
-use serde::Deserialize;
+use reqwest::header::{
+    HeaderMap, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, SET_COOKIE,
+    USER_AGENT,
+};
+use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -146,6 +149,218 @@ pub fn build_auth_ticket_app_uri(ticket: &str, launch_time_ms: u128) -> String {
     format!(
         "roblox-player:1+launchmode:app+gameinfo:{ticket}+launchtime:{launch_time_ms}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
     )
+}
+
+// ============================================================================
+// Official Roblox Quick Login (6-Character Cross-Device Code)
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuickLoginSession {
+    pub code: String,
+    #[serde(rename = "privateKey")]
+    pub private_key: String,
+    #[serde(rename = "expirationTime", default)]
+    pub expiration_time: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct QuickLoginStatusResp {
+    status: String,
+    #[serde(rename = "accountName")]
+    account_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickLoginPollState {
+    Created,
+    UserLinked { account_name: Option<String> },
+    Validated { account_name: Option<String> },
+    ExpiredOrCancelled(String),
+}
+
+#[derive(Serialize)]
+struct QuickLoginStatusBody<'a> {
+    code: &'a str,
+    #[serde(rename = "privateKey")]
+    private_key: &'a str,
+}
+
+#[derive(Serialize)]
+struct AuthTokenLoginBody<'a> {
+    ctype: &'static str,
+    cvalue: &'a str,
+    password: &'a str,
+}
+
+/// Extracts `.ROBLOSECURITY` cookie value from HTTP `Set-Cookie` response headers.
+pub fn extract_roblosecurity_from_headers(headers: &HeaderMap) -> Option<String> {
+    for val in headers.get_all(SET_COOKIE) {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        let first_part = raw.split(';').next().unwrap_or("").trim();
+        if let Some(tok) = first_part.strip_prefix(".ROBLOSECURITY=") {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn post_json_with_csrf(
+    client: &reqwest::Client,
+    url: &str,
+    body_json: &str,
+) -> Result<reqwest::Response, String> {
+    let build_req = |csrf: Option<&str>| {
+        let mut h = HeaderMap::new();
+        h.insert(USER_AGENT, HeaderValue::from_static(BROWSER_UA));
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        h.insert(REFERER, HeaderValue::from_static("https://www.roblox.com/"));
+        h.insert(ORIGIN, HeaderValue::from_static("https://www.roblox.com"));
+        if let Some(tok) = csrf {
+            if let Ok(v) = HeaderValue::from_str(tok) {
+                h.insert("x-csrf-token", v);
+            }
+        }
+        client.post(url).headers(h).body(body_json.to_string())
+    };
+
+    let first = build_req(None)
+        .send()
+        .await
+        .map_err(|e| format!("Network error contacting Roblox: {e}"))?;
+
+    if first.status().as_u16() == 403 {
+        if let Some(csrf) = first
+            .headers()
+            .get("x-csrf-token")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
+        {
+            return build_req(Some(&csrf))
+                .send()
+                .await
+                .map_err(|e| format!("Network error retrying Roblox request: {e}"));
+        }
+    }
+    Ok(first)
+}
+
+/// Starts an official Roblox Cross-Device Quick Login session and returns the 6-character code.
+pub async fn create_quick_login() -> Result<QuickLoginSession, String> {
+    let client = build_roblox_auth_client(15)?;
+    let resp = post_json_with_csrf(
+        &client,
+        "https://apis.roblox.com/auth-token-service/v1/login/create",
+        "{}",
+    )
+    .await?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Failed to create Quick Login code (HTTP {}).",
+            resp.status()
+        ));
+    }
+    resp.json::<QuickLoginSession>()
+        .await
+        .map_err(|e| format!("Failed parsing Quick Login response: {e}"))
+}
+
+/// Polls the status of an active Roblox Quick Login code.
+pub async fn poll_quick_login_status(
+    session: &QuickLoginSession,
+) -> Result<(QuickLoginPollState, Option<String>), String> {
+    let client = build_roblox_auth_client(12)?;
+    let body = serde_json::to_string(&QuickLoginStatusBody {
+        code: &session.code,
+        private_key: &session.private_key,
+    })
+    .map_err(|e| format!("Serialization error: {e}"))?;
+
+    let resp = post_json_with_csrf(
+        &client,
+        "https://apis.roblox.com/auth-token-service/v1/login/status",
+        &body,
+    )
+    .await?;
+    let direct_cookie = extract_roblosecurity_from_headers(resp.headers());
+
+    if !resp.status().is_success() {
+        return Ok((
+            QuickLoginPollState::ExpiredOrCancelled(format!(
+                "Code expired or cancelled (HTTP {}).",
+                resp.status()
+            )),
+            None,
+        ));
+    }
+
+    let parsed: QuickLoginStatusResp = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed parsing Quick Login status: {e}"))?;
+
+    let state = match parsed.status.as_str() {
+        "Created" => QuickLoginPollState::Created,
+        "UserLinked" => QuickLoginPollState::UserLinked {
+            account_name: parsed.account_name,
+        },
+        "Validated" => QuickLoginPollState::Validated {
+            account_name: parsed.account_name,
+        },
+        other => QuickLoginPollState::ExpiredOrCancelled(format!("Quick Login ended ({other}).")),
+    };
+    Ok((state, direct_cookie))
+}
+
+/// Exchanges a `Validated` Quick Login session for a fresh `.ROBLOSECURITY` session cookie.
+pub async fn redeem_quick_login_cookie(session: &QuickLoginSession) -> Result<String, String> {
+    let client = build_roblox_auth_client(15)?;
+    let body = serde_json::to_string(&AuthTokenLoginBody {
+        ctype: "AuthToken",
+        cvalue: &session.code,
+        password: &session.private_key,
+    })
+    .map_err(|e| format!("Serialization error: {e}"))?;
+
+    let resp = post_json_with_csrf(&client, "https://auth.roblox.com/v2/login", &body).await?;
+    if let Some(cookie) = extract_roblosecurity_from_headers(resp.headers()) {
+        return Ok(cookie);
+    }
+    let status = resp.status();
+    let snippet = resp.text().await.unwrap_or_default();
+    Err(format!(
+        "Roblox did not issue a session cookie (HTTP {status}). {}",
+        snippet.chars().take(160).collect::<String>()
+    ))
+}
+
+/// Cancels an active Quick Login code cleanly on Roblox.
+pub async fn cancel_quick_login(session: &QuickLoginSession) {
+    if let Ok(client) = build_roblox_auth_client(8) {
+        if let Ok(body) = serde_json::to_string(&QuickLoginStatusBody {
+            code: &session.code,
+            private_key: &session.private_key,
+        }) {
+            let _ = post_json_with_csrf(
+                &client,
+                "https://apis.roblox.com/auth-token-service/v1/login/cancel",
+                &body,
+            )
+            .await;
+        }
+    }
+}
+
+/// Opens Roblox's official Quick Login confirmation page in the user's default browser.
+pub fn open_quick_login_confirm_page() {
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", "https://www.roblox.com/crossdevicelogin/ConfirmCode"])
+        .spawn();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,6 +605,22 @@ mod tests {
                 place_id: "2753915549".into(),
                 link_code: "9876543210".into()
             }
+        );
+    }
+
+    #[test]
+    fn extracts_roblosecurity_from_set_cookie_headers() {
+        let mut h = HeaderMap::new();
+        h.append(SET_COOKIE, HeaderValue::from_static("GuestData=UserID=1; Path=/"));
+        h.append(
+            SET_COOKIE,
+            HeaderValue::from_static(
+                ".ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS|--_EXAMPLE_TOKEN; domain=.roblox.com; path=/; HttpOnly; Secure",
+            ),
+        );
+        assert_eq!(
+            extract_roblosecurity_from_headers(&h).as_deref(),
+            Some("_|WARNING:-DO-NOT-SHARE-THIS|--_EXAMPLE_TOKEN")
         );
     }
 }

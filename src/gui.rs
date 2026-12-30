@@ -5,13 +5,17 @@
 //! - Clean full-width settings cards, animated pill toggle switches, and styled dropdowns
 //! - Persistent bottom bar with live Roblox `Found` badge, `Launch Private Server`, `Launch`, and `Close`
 
-use crate::accounts::{launch_roblox, parse_private_server_url, verify_roblox_cookie};
+use crate::accounts::{
+    cancel_quick_login, create_quick_login, launch_roblox, open_quick_login_confirm_page,
+    parse_private_server_url, poll_quick_login_status, redeem_quick_login_cookie,
+    verify_roblox_cookie, QuickLoginPollState, QuickLoginSession,
+};
 use crate::config::{
     custom_presets_dir, load_accounts, load_private_servers, new_unique_id, parse_hex_rgb,
     save_accounts, save_private_servers, AccountEntry, AnimationPack, AnimationSlot, AppConfig,
     ControlRoomClearLevel, CursorTargetSlot, GpuSafePreset, KeepBodyMode, MeshDetailLevel,
-    MsaaQuality, PrivateServerEntry, ProcessPriorityMode, RenderingMode, TextureQuality,
-    ThemeColors, ThemePreset, UniversalSafeMode,
+    MsaaQuality, NvidiaLodPreset, PrivateServerEntry, ProcessPriorityMode, RenderingMode,
+    TextureQuality, ThemeColors, ThemePreset, UniversalSafeMode,
 };
 use crate::fastflags::{
     apply_fastflags_to_roblox, clear_fastflags_on_disk, export_flags_json,
@@ -29,10 +33,11 @@ use crate::mods::{
     generate_gorostrap_icon_rgba, import_custom_cursor_png, import_custom_font_file,
     is_roblox_uri_registered_to_gorostrap, register_roblox_uri_protocol,
 };
+use crate::nvapi::{apply_nvidia_drs_preset, is_nvapi_available};
 use crate::optimizer::{
-    close_companion_programs, run_roblox_ping_check, sample_live_perf, set_keep_awake,
-    sweep_orphaned_crash_handlers, trim_roblox_working_sets, DiscordRpcClient, LivePerfSnapshot,
-    PingResult,
+    clamp_anti_afk_interval_secs, close_companion_programs, run_roblox_ping_check,
+    sample_live_perf, send_anti_afk_nudge, set_keep_awake, sweep_orphaned_crash_handlers,
+    trim_roblox_working_sets, DiscordRpcClient, LivePerfSnapshot, PingResult,
 };
 use crate::roblox::{
     clear_roblox_cache, clear_roblox_logs, clear_shader_caches, download_or_reinstall_roblox,
@@ -210,6 +215,24 @@ pub struct GorostrapApp {
     verifying_cookie: Arc<AtomicBool>,
     verified_username_out: Arc<Mutex<Option<Result<String, String>>>>,
 
+    // Quick Login (6-char cross-device code)
+    quick_login_open: bool,
+    quick_login_session: Option<QuickLoginSession>,
+    quick_login_status: String,
+    quick_login_notes: String,
+    quick_login_busy: Arc<AtomicBool>,
+    quick_login_last_poll: Instant,
+    quick_login_created_out: Arc<Mutex<Option<Result<QuickLoginSession, String>>>>,
+    quick_login_poll_out: Arc<Mutex<Option<QuickLoginPollOutcome>>>,
+
+    // NVIDIA DRS live availability
+    nvapi_available: Arc<AtomicBool>,
+
+    // Anti-AFK SendInput state
+    last_anti_afk_nudge: Instant,
+    anti_afk_nudges_sent: Arc<std::sync::atomic::AtomicU32>,
+    anti_afk_in_flight: Arc<AtomicBool>,
+
     // Tab 8: Private Servers
     private_servers: Vec<PrivateServerEntry>,
     add_server_open: bool,
@@ -268,14 +291,18 @@ impl GorostrapApp {
             .unwrap_or_default()
             .as_secs();
 
-        // Detect hardware on background thread so startup is instant
+        // Detect hardware & NVIDIA DRS availability on background thread so startup is instant
         let hardware = Arc::new(Mutex::new(HardwareSpecs::default()));
         let hardware_loaded = Arc::new(AtomicBool::new(false));
+        let nvapi_available = Arc::new(AtomicBool::new(false));
         {
             let hw_ref = Arc::clone(&hardware);
             let done_ref = Arc::clone(&hardware_loaded);
+            let nv_ref = Arc::clone(&nvapi_available);
             std::thread::spawn(move || {
                 let specs = detect_hardware_specs();
+                let nv_ok = is_nvapi_available();
+                nv_ref.store(nv_ok, Ordering::SeqCst);
                 if let Ok(mut g) = hw_ref.lock() {
                     *g = specs;
                 }
@@ -349,6 +376,18 @@ impl GorostrapApp {
             new_acc_cookie: String::new(),
             verifying_cookie: Arc::new(AtomicBool::new(false)),
             verified_username_out: Arc::new(Mutex::new(None)),
+            quick_login_open: false,
+            quick_login_session: None,
+            quick_login_status: String::new(),
+            quick_login_notes: String::new(),
+            quick_login_busy: Arc::new(AtomicBool::new(false)),
+            quick_login_last_poll: Instant::now(),
+            quick_login_created_out: Arc::new(Mutex::new(None)),
+            quick_login_poll_out: Arc::new(Mutex::new(None)),
+            nvapi_available,
+            last_anti_afk_nudge: Instant::now(),
+            anti_afk_nudges_sent: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            anti_afk_in_flight: Arc::new(AtomicBool::new(false)),
             private_servers,
             add_server_open: false,
             new_server_name: String::new(),
@@ -608,6 +647,61 @@ impl GorostrapApp {
         });
     }
 
+    fn start_quick_login_session(&mut self) {
+        if self.quick_login_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.quick_login_session = None;
+        self.quick_login_status = "Requesting 6-character code from Roblox...".to_string();
+        let out = Arc::clone(&self.quick_login_created_out);
+        let busy = Arc::clone(&self.quick_login_busy);
+        self.rt.spawn(async move {
+            let res = create_quick_login().await;
+            if let Ok(mut g) = out.lock() {
+                *g = Some(res);
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn trigger_anti_afk_nudge(&mut self, only_when_focused: bool, announce_toast: bool) {
+        if self.anti_afk_in_flight.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.last_anti_afk_nudge = Instant::now();
+        let sent_counter = Arc::clone(&self.anti_afk_nudges_sent);
+        let in_flight = Arc::clone(&self.anti_afk_in_flight);
+        let toast = Arc::clone(&self.status_toast);
+        std::thread::spawn(move || {
+            match send_anti_afk_nudge(only_when_focused) {
+                Ok(true) => {
+                    let count = sent_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    if announce_toast {
+                        if let Ok(mut t) = toast.lock() {
+                            *t = format!("Sent Anti-AFK input nudge (#{count}) to Roblox.");
+                        }
+                    }
+                }
+                Ok(false) => {
+                    if announce_toast {
+                        if let Ok(mut t) = toast.lock() {
+                            *t = "Skipped Anti-AFK nudge — Roblox is not running (or not focused)."
+                                .to_string();
+                        }
+                    }
+                }
+                Err(e) => {
+                    if announce_toast {
+                        if let Ok(mut t) = toast.lock() {
+                            *t = format!("Anti-AFK nudge error: {e}");
+                        }
+                    }
+                }
+            }
+            in_flight.store(false, Ordering::SeqCst);
+        });
+    }
+
     fn poll_background_state(&mut self, ctx: &egui::Context) {
         // Sync scanned set if scanner finished
         if !self.scanning_flags.load(Ordering::Relaxed) {
@@ -633,10 +727,134 @@ impl GorostrapApp {
             }
         }
 
+        // Handle Quick Login session creation result
+        if let Ok(mut slot) = self.quick_login_created_out.lock() {
+            if let Some(res) = slot.take() {
+                match res {
+                    Ok(sess) => {
+                        self.quick_login_status =
+                            "Waiting for approval — enter this code on Roblox (browser or mobile app)."
+                                .to_string();
+                        self.quick_login_last_poll = Instant::now();
+                        self.quick_login_session = Some(sess);
+                    }
+                    Err(e) => {
+                        self.quick_login_status = format!("Error: {e}");
+                        self.set_toast(format!("Quick Login error: {e}"));
+                    }
+                }
+            }
+        }
+
+        // Handle Quick Login poll result
+        if let Ok(mut slot) = self.quick_login_poll_out.lock() {
+            if let Some(outcome) = slot.take() {
+                match outcome {
+                    QuickLoginPollOutcome::Waiting => {
+                        self.quick_login_status =
+                            "Waiting for approval — enter this code on Roblox (browser or mobile app)."
+                                .to_string();
+                    }
+                    QuickLoginPollOutcome::UserLinked(name) => {
+                        let who = name.as_deref().unwrap_or("your account");
+                        self.quick_login_status =
+                            format!("Linked to {who} — click Confirm on Roblox to finish!");
+                    }
+                    QuickLoginPollOutcome::Completed { username, cookie } => {
+                        let is_first = self.accounts.is_empty();
+                        let notes = self.quick_login_notes.trim().to_string();
+                        if let Some(existing) = self
+                            .accounts
+                            .iter_mut()
+                            .find(|a| a.username.eq_ignore_ascii_case(&username))
+                        {
+                            existing.roblosecurity = cookie;
+                            if !notes.is_empty() {
+                                existing.notes = notes;
+                            }
+                        } else {
+                            self.accounts.push(AccountEntry {
+                                id: new_unique_id("acc"),
+                                username: username.clone(),
+                                notes,
+                                roblosecurity: cookie,
+                                is_default: is_first,
+                            });
+                        }
+                        let _ = save_accounts(&self.accounts);
+                        self.quick_login_session = None;
+                        self.quick_login_open = false;
+                        self.quick_login_notes.clear();
+                        self.set_toast(format!(
+                            "Quick Login succeeded — saved Roblox account '{username}'!"
+                        ));
+                    }
+                    QuickLoginPollOutcome::Ended(msg) => {
+                        self.quick_login_session = None;
+                        self.quick_login_status = msg;
+                    }
+                }
+            }
+        }
+
+        // Poll active Quick Login code every 3 seconds
+        if self.quick_login_open
+            && !self.quick_login_busy.load(Ordering::Relaxed)
+            && self.quick_login_last_poll.elapsed() >= Duration::from_secs(3)
+        {
+            if let Some(sess) = self.quick_login_session.clone() {
+                self.quick_login_last_poll = Instant::now();
+                self.quick_login_busy.store(true, Ordering::SeqCst);
+                let out = Arc::clone(&self.quick_login_poll_out);
+                let busy = Arc::clone(&self.quick_login_busy);
+                self.rt.spawn(async move {
+                    let outcome = match poll_quick_login_status(&sess).await {
+                        Ok((QuickLoginPollState::Created, _)) => QuickLoginPollOutcome::Waiting,
+                        Ok((QuickLoginPollState::UserLinked { account_name }, _)) => {
+                            QuickLoginPollOutcome::UserLinked(account_name)
+                        }
+                        Ok((QuickLoginPollState::Validated { account_name }, direct_cookie)) => {
+                            let cookie_res = match direct_cookie {
+                                Some(c) => Ok(c),
+                                None => redeem_quick_login_cookie(&sess).await,
+                            };
+                            match cookie_res {
+                                Ok(cookie) => {
+                                    let uname = verify_roblox_cookie(&cookie)
+                                        .await
+                                        .ok()
+                                        .or(account_name)
+                                        .unwrap_or_else(|| "RobloxAccount".to_string());
+                                    QuickLoginPollOutcome::Completed {
+                                        username: uname,
+                                        cookie,
+                                    }
+                                }
+                                Err(e) => QuickLoginPollOutcome::Ended(format!(
+                                    "Approved on Roblox, but cookie exchange failed: {e}"
+                                )),
+                            }
+                        }
+                        Ok((QuickLoginPollState::ExpiredOrCancelled(reason), _)) => {
+                            QuickLoginPollOutcome::Ended(reason)
+                        }
+                        Err(e) => QuickLoginPollOutcome::Ended(format!("Poll error: {e}")),
+                    };
+                    if let Ok(mut g) = out.lock() {
+                        *g = Some(outcome);
+                    }
+                    busy.store(false, Ordering::SeqCst);
+                });
+            }
+        }
+
         // Sync Anti-AFK keep-awake
         if self.last_anti_afk != self.cfg.settings.anti_afk {
             self.last_anti_afk = self.cfg.settings.anti_afk;
             set_keep_awake(self.last_anti_afk);
+            if self.last_anti_afk {
+                self.last_anti_afk_nudge = Instant::now();
+            }
         }
 
         // Sync Discord RPC toggle
@@ -697,8 +915,26 @@ impl GorostrapApp {
                     let _ = trim_roblox_working_sets();
                 }
             }
+
+            // Periodic Anti-AFK SendInput nudge while Roblox is running
+            if self.cfg.settings.anti_afk && running_now {
+                let interval = Duration::from_secs(clamp_anti_afk_interval_secs(
+                    self.cfg.settings.anti_afk_interval_secs,
+                ) as u64);
+                if self.last_anti_afk_nudge.elapsed() >= interval {
+                    let only_focused = self.cfg.settings.anti_afk_only_when_focused;
+                    self.trigger_anti_afk_nudge(only_focused, false);
+                }
+            }
         }
     }
+}
+
+enum QuickLoginPollOutcome {
+    Waiting,
+    UserLinked(Option<String>),
+    Completed { username: String, cookie: String },
+    Ended(String),
 }
 
 // ============================================================================
@@ -2410,6 +2646,68 @@ impl GorostrapApp {
             GpuSafePreset::ALL,
         );
 
+        // Direct NVIDIA DRS Driver LOD Bias Control (`nvapi64.dll`, zero external tools needed)
+        let nv_ready = self.nvapi_available.load(Ordering::Relaxed);
+        setting_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("NVIDIA Direct DRS — Texture LOD Bias")
+                                .color(p.text)
+                                .size(13.5),
+                        );
+                        if nv_ready {
+                            pill_badge(
+                                ui,
+                                "NVAPI Ready",
+                                p.success,
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 24),
+                            );
+                        } else {
+                            pill_badge(ui, "NVIDIA GPU Required", p.muted, p.panel_elevated);
+                        }
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Writes Texture Filtering LOD Bias directly to Roblox's NVIDIA driver profile via nvapi64.dll (no NVIDIA Profile Inspector needed).",
+                        )
+                        .color(p.muted)
+                        .size(11.5),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if styled_dropdown(
+                    ui,
+                    p,
+                    "nvapi_lod_preset_dd",
+                    &mut self.cfg.safe_flags.nvidia_lod_preset,
+                    NvidiaLodPreset::ALL,
+                    250.0,
+                ) {
+                    dirty = true;
+                }
+                ui.add_enabled_ui(nv_ready, |ui| {
+                    if accent_button(ui, p, "Apply to NVIDIA Profile").clicked() {
+                        match apply_nvidia_drs_preset(self.cfg.safe_flags.nvidia_lod_preset) {
+                            Ok(msg) => self.set_toast(msg),
+                            Err(e) => self.set_toast(e),
+                        }
+                    }
+                    if subtle_button(ui, p, "Restore Stock").clicked() {
+                        self.cfg.safe_flags.nvidia_lod_preset = NvidiaLodPreset::Stock;
+                        dirty = true;
+                        match apply_nvidia_drs_preset(NvidiaLodPreset::Stock) {
+                            Ok(msg) => self.set_toast(msg),
+                            Err(e) => self.set_toast(e),
+                        }
+                    }
+                });
+            });
+        });
+
         section_heading(ui, p, "Universal Fast Flags");
         dirty |= setting_toggle_card(
             ui,
@@ -3349,7 +3647,12 @@ impl GorostrapApp {
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if accent_button(ui, p, "+ Add Account").clicked() {
+                    if accent_button(ui, p, "+ Quick Login (Code)").clicked() {
+                        self.quick_login_notes.clear();
+                        self.quick_login_open = true;
+                        self.start_quick_login_session();
+                    }
+                    if subtle_button(ui, p, "+ Add Cookie").clicked() {
                         self.new_acc_username.clear();
                         self.new_acc_notes.clear();
                         self.new_acc_cookie.clear();
@@ -4020,13 +4323,66 @@ impl GorostrapApp {
                 &mut self.cfg.settings.discord_rpc,
             );
 
-            dirty |= setting_toggle_card(
-                ui,
-                p,
-                "Prevent Being Kicked For Inactivity (Keep Awake)",
-                "Keeps your Windows session & display active while Gorostrap is running.",
-                &mut self.cfg.settings.anti_afk,
-            );
+            setting_card(ui, p, |ui| {
+                dirty |= setting_toggle_row(
+                    ui,
+                    p,
+                    "Prevent Being Kicked For Inactivity (Anti-AFK)",
+                    "Keeps Windows awake and sends a subtle net-zero SendInput nudge while Roblox is running to prevent the 20-minute idle kick.",
+                    &mut self.cfg.settings.anti_afk,
+                );
+                if self.cfg.settings.anti_afk {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    let interval = clamp_anti_afk_interval_secs(self.cfg.settings.anti_afk_interval_secs);
+                    let nudges_sent = self.anti_afk_nudges_sent.load(Ordering::Relaxed);
+                    let remaining = interval.saturating_sub(self.last_anti_afk_nudge.elapsed().as_secs() as u32);
+                    let status_text = if self.live_perf.roblox_count > 0 {
+                        format!("Active — {nudges_sent} nudge(s) sent • next in {remaining}s")
+                    } else {
+                        format!("Armed — waiting for Roblox ({nudges_sent} sent)")
+                    };
+
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            &status_text,
+                            if self.live_perf.roblox_count > 0 { p.success } else { p.muted },
+                            p.panel_elevated,
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if subtle_button(ui, p, "Send Nudge Now").clicked() {
+                                self.trigger_anti_afk_nudge(false, true);
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Nudge interval:").color(p.muted).size(12.0));
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.cfg.settings.anti_afk_interval_secs, 60..=1080)
+                                    .suffix(" s"),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    dirty |= setting_toggle_row(
+                        ui,
+                        p,
+                        "Only Nudge When Roblox Window Is Focused",
+                        "Prevents sending input while you are working in another app (turn off if keeping Roblox unfocused).",
+                        &mut self.cfg.settings.anti_afk_only_when_focused,
+                    );
+                }
+            });
 
             // Transparent Open-Source Policy Cards
             setting_card(ui, p, |ui| {
@@ -4305,6 +4661,128 @@ impl GorostrapApp {
                         }
                         if subtle_button(ui, p, "Cancel").clicked() {
                             self.add_account_open = false;
+                        }
+                    });
+                });
+        }
+
+        // 2b. Official Roblox Quick Login (6-Character Code) Modal
+        if self.quick_login_open {
+            egui::Window::new("Roblox Quick Login (6-Character Code)")
+                .collapsible(false)
+                .resizable(false)
+                .default_width(470.0)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Sign in without pasting cookies: approve this 6-character code in Roblox (Phone app: More -> Quick Log In, or open the browser link below).",
+                        )
+                        .color(p.muted)
+                        .size(12.0),
+                    );
+                    ui.add_space(10.0);
+
+                    if let Some(ref sess) = self.quick_login_session {
+                        let code_str = sess.code.clone();
+                        let exp_short = sess
+                            .expiration_time
+                            .split('.')
+                            .next()
+                            .unwrap_or(&sess.expiration_time)
+                            .replace('T', " ");
+                        Frame::new()
+                            .fill(p.bg)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(16, 12))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&code_str)
+                                            .monospace()
+                                            .strong()
+                                            .size(28.0)
+                                            .color(p.accent),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if accent_button(ui, p, "Copy Code").clicked() {
+                                                ui.ctx().copy_text(code_str.clone());
+                                                self.set_toast(format!(
+                                                    "Copied Quick Login code '{code_str}'."
+                                                ));
+                                            }
+                                            if subtle_button(ui, p, "Open Roblox Confirm Page")
+                                                .clicked()
+                                            {
+                                                open_quick_login_confirm_page();
+                                            }
+                                        },
+                                    );
+                                });
+                                if !exp_short.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("Expires: {exp_short} UTC"))
+                                            .color(p.muted)
+                                            .size(11.0),
+                                    );
+                                }
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new("Generating code...")
+                                .color(p.text)
+                                .size(14.0),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&self.quick_login_status).color(p.text).size(12.0));
+                    ui.add_space(8.0);
+
+                    ui.label(
+                        RichText::new("Optional Account Notes")
+                            .color(p.muted)
+                            .size(11.5),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut self.quick_login_notes)
+                            .hint_text("e.g. Main Blox Fruits account")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        let busy = self.quick_login_busy.load(Ordering::Relaxed);
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(
+                                    RichText::new("Generate New Code")
+                                        .color(p.text)
+                                        .size(12.0),
+                                )
+                                .fill(p.panel_elevated)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(5)),
+                            )
+                            .clicked()
+                        {
+                            if let Some(old) = self.quick_login_session.take() {
+                                self.rt.spawn(async move {
+                                    cancel_quick_login(&old).await;
+                                });
+                            }
+                            self.start_quick_login_session();
+                        }
+                        if subtle_button(ui, p, "Cancel").clicked() {
+                            if let Some(old) = self.quick_login_session.take() {
+                                self.rt.spawn(async move {
+                                    cancel_quick_login(&old).await;
+                                });
+                            }
+                            self.quick_login_open = false;
                         }
                     });
                 });

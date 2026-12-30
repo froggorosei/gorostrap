@@ -9,6 +9,7 @@ mod gbs;
 mod gui;
 mod hardware;
 mod mods;
+mod nvapi;
 mod optimizer;
 mod roblox;
 mod tray;

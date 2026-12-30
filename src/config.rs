@@ -304,12 +304,43 @@ impl ControlRoomClearLevel {
     ];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NvidiaLodPreset {
+    #[default]
+    Stock,
+    SharpNegHalf,
+    SmoothPlus3,
+    UltraPlus8,
+    MaxPlus15,
+}
+
+impl NvidiaLodPreset {
+    pub const ALL: &'static [(Self, &'static str)] = &[
+        (Self::Stock, "Stock (0.0 — Driver Default)"),
+        (Self::SharpNegHalf, "Sharp (-0.5 — Crisper Textures)"),
+        (Self::SmoothPlus3, "Smooth (+3.0 — Light Performance)"),
+        (Self::UltraPlus8, "Ultra Smooth (+8.0 — High FPS)"),
+        (Self::MaxPlus15, "Ultra Flat (+15.0 — Max Smoothness)"),
+    ];
+
+    pub fn lod_bias_value(self) -> Option<f32> {
+        match self {
+            Self::Stock => None,
+            Self::SharpNegHalf => Some(-0.5),
+            Self::SmoothPlus3 => Some(3.0),
+            Self::UltraPlus8 => Some(8.0),
+            Self::MaxPlus15 => Some(15.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct SafeFlagsConfig {
-    // GPU Profile section (safe client-side + Windows DirectX preference, zero driver tampering)
+    // GPU Profile section (safe client-side + Windows DirectX preference + optional NVIDIA DRS)
     pub gpu_profile_enabled: bool,
     pub gpu_preset: GpuSafePreset,
+    pub nvidia_lod_preset: NvidiaLodPreset,
 
     // Universal Fast Flags (NVIDIA, AMD, Intel, iGPUs)
     pub universal_enabled: bool,
@@ -777,6 +808,10 @@ pub struct SettingsConfig {
     pub discord_rpc: bool,
     pub discord_app_id: String,
     pub anti_afk: bool,
+    /// Seconds between subtle Anti-AFK `SendInput` nudges while Roblox is active (60..=1080s)
+    pub anti_afk_interval_secs: u32,
+    /// Only send Anti-AFK nudges when `RobloxPlayerBeta.exe` is the foreground window
+    pub anti_afk_only_when_focused: bool,
     pub launch_with_roblox: Vec<String>,
     pub close_with_roblox: Vec<String>,
 }
@@ -793,6 +828,8 @@ impl Default for SettingsConfig {
             discord_rpc: false,
             discord_app_id: "1314658932807106651".to_string(),
             anti_afk: false,
+            anti_afk_interval_secs: 600,
+            anti_afk_only_when_focused: true,
             launch_with_roblox: Vec::new(),
             close_with_roblox: Vec::new(),
         }

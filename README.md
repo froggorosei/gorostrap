@@ -23,7 +23,7 @@ It implements the legitimate optimization, customization, and quality-of-life fe
   - Inline-editable Fast Flag Editor with live **Scanned Flags Browser**, unprefixed name resolution, 1-click **Purge Unavailable**, Preset Flags catalog, Copy All, Import/Export JSON, and live **Unapplied Changes** indicator.
   - One-click controls for Rendering Mode (Direct3D 11 / 10 / Vulkan / OpenGL), MSAA, Texture Quality, DPI Scaling, Gray Sky, Pause Voxelizer, Disable Grass, Override Graphics Quality, Mesh Details, FPS Cap / Uncapper (`Find` unlocks beyond 240), Show FPS, Apply Rate, and Reset Defaults.
 - **Fast Flags Safe & Fleasion Companion Integration**
-  - **GPU Profile Optimizer** (auto-detects your GPU and applies safe client-side flags + Windows DirectX High-Performance GPU preference).
+  - **GPU Profile Optimizer** (auto-detects your GPU, applies safe client-side flags + Windows DirectX High-Performance GPU preference, plus direct **NVIDIA DRS Texture LOD Bias** via `nvapi64.dll` with 1-click Stock restore — no NVIDIA Profile Inspector required).
   - **Universal Fast Flags** (`Off`, `Extreme`, `No Render`, `No Textures` with automatic reversible material backups + `Keep Body` options) — works on NVIDIA, AMD, Intel, and iGPUs.
   - **Standalone Flags**: No Animations, No Sounds (reversible backup), Blox Fruits LOD/effect reduction presets (`Clear Control Room`, `Reduce Skull Guitar X`, `Reduce Race Accessories`, `Reduce Accessories Overhead`), plus 1-click **Export FastFlags to Fleasion** (`%LocalAppData%\FleasionNT\FastFlagProfiles\Gorostrap.json`).
 - **System Optimizer (Optimization Bootstrapper Extras)**
@@ -36,12 +36,12 @@ It implements the legitimate optimization, customization, and quality-of-life fe
   - **Character & Animation Changer**: Client-side profile for Headless, Korblox, Remove Accessories, Invisible Body, global Animation Packs, and Blox Fruits per-action animation overrides.
   - **Custom Mods**: Built-in reversible `Purple Sky` and `Purple Portal` presets plus `.json` user preset importer.
 - **Multi-Account Manager & Private Servers**
-  - Save multiple Roblox accounts locally (`accounts.json` — plaintext, gitignored, with `Show Accounts` privacy masking and custom notes) and launch directly via official Roblox authentication tickets.
+  - Sign in via **Official Roblox Quick Login (6-Character Cross-Device Code)** or add `.ROBLOSECURITY` cookies manually (stored locally in plaintext `accounts.json`, gitignored, with `Show Accounts` privacy masking and custom notes) and launch directly via official Roblox authentication tickets.
   - Save Roblox private server links (`/share?code=...` or `/games/<id>?privateServerLinkCode=...`) and wire any server to the persistent bottom `Launch Private Server` button.
 - **Cleanup, Hardware Specs & Settings**
   - Measure and clear Roblox cache, shader caches, and logs, or uninstall/reinstall Roblox directly from Roblox's official CDN (`setup.rbxcdn.com`).
   - Inspect and selectively reveal/copy PC hardware specs (`CPU`, `GPU`, `RAM`, `Storage`, `Motherboard`, `Display Refresh Rate`, `OS`).
-  - Dark / Light / System themes, Froststrap & Voidstrap accent presets, Replace Roblox Window Icon, `roblox-player:` URI protocol registration, System Tray (`Hide To Tray On Launch` / `Close To Tray`), Discord Rich Presence, Anti-AFK keep-awake, and `Launch With Roblox` / `Close With Roblox` companion app automation.
+  - Windows 11 Fluent Froststrap UI & 1-click neon theme presets, Replace Roblox Window Icon, Clear Roblox Cache on Launch (`rbx-storage.db`), `roblox-player:` URI protocol registration, System Tray (`Hide To Tray On Launch` / `Close To Tray`), Discord Rich Presence, **Real Anti-AFK (`SendInput` subtle net-zero nudge + keep-awake)** with configurable interval & focus guard, and `Launch With Roblox` / `Close With Roblox` companion app automation.
 
 ---
 
