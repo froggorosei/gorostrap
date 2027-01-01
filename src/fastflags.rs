@@ -5,7 +5,7 @@
 //! flags inside the active Roblox version folder. Never touches Roblox memory or system hosts files.
 
 use crate::config::{
-    atomic_write_string, custom_presets_dir, flag_scan_cache_path, AppConfig,
+    atomic_write_string, custom_presets_dir, flag_scan_cache_path, preconfigs_dir, AppConfig,
     ControlRoomClearLevel, GpuSafePreset, KeepBodyMode, MeshDetailLevel, MsaaQuality,
     RenderingMode, TextureQuality, UniversalSafeMode,
 };
@@ -618,12 +618,7 @@ pub fn preset_flags_catalog() -> Vec<(&'static str, &'static str, &'static str)>
 /// (`%LocalAppData%\FleasionNT\FastFlagProfiles\Gorostrap.json` or user-selected path).
 pub fn export_fleasion_fflag_profile(cfg: &AppConfig) -> Result<PathBuf, String> {
     let compiled = compile_effective_flags(cfg);
-    let mut obj = Map::new();
-    for (k, v) in compiled {
-        obj.insert(k, v);
-    }
-    let pretty = serde_json::to_string_pretty(&Value::Object(obj))
-        .map_err(|e| format!("Failed encoding Fleasion profile: {e}"))?;
+    let pretty = format_preconfig_json(&compiled);
     let local = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string()));
     let dir = local.join("FleasionNT").join("FastFlagProfiles");
     fs::create_dir_all(&dir)
@@ -631,6 +626,335 @@ pub fn export_fleasion_fflag_profile(cfg: &AppConfig) -> Result<PathBuf, String>
     let dest = dir.join("Gorostrap.json");
     atomic_write_string(&dest, &pretty)?;
     Ok(dest)
+}
+
+// ============================================================================
+// Built-in & User-Saved JSON FastFlag Preconfig Library & Exporter
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct JsonPreconfig {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub flags: BTreeMap<String, Value>,
+    pub builtin: bool,
+    pub file_name: Option<String>,
+}
+
+fn make_flag_map(entries: &[(&str, Value)]) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    for (k, v) in entries {
+        map.insert((*k).to_string(), v.clone());
+    }
+    map
+}
+
+/// Pretty-prints a compiled FastFlag map as a standard `{ "FlagName": value }` JSON profile.
+pub fn format_preconfig_json(flags: &BTreeMap<String, Value>) -> String {
+    let mut obj = Map::new();
+    for (k, v) in flags {
+        obj.insert(k.clone(), v.clone());
+    }
+    serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Sanitizes a preconfig name into a clean `.json` filename stem (ASCII alphanumeric, `-`, `_`).
+pub fn sanitize_preconfig_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "custom_preconfig".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+/// Curated built-in JSON FastFlag preconfigs in standard `{ "FlagName": value }` format.
+pub fn builtin_json_preconfigs() -> Vec<JsonPreconfig> {
+    vec![
+        JsonPreconfig {
+            id: "max_fps".to_string(),
+            name: "Max FPS (Ultra Performance)".to_string(),
+            category: "Performance".to_string(),
+            description: "Direct3D 11, 0x MSAA, Level 0 textures, Gray Sky, Paused Voxelizer, Grass/PostFX/Shadows off, lowest mesh LOD, and uncapped FPS.".to_string(),
+            flags: make_flag_map(&[
+                ("FFlagDebugGraphicsPreferD3D11", Value::Bool(true)),
+                ("FFlagDebugGraphicsDisableVulkan", Value::Bool(true)),
+                ("FIntDebugForceMSAASamples", Value::from(0)),
+                ("DFFlagTextureQualityOverrideEnabled", Value::Bool(true)),
+                ("DFIntTextureQualityOverride", Value::from(0)),
+                ("FFlagDebugSkyGray", Value::Bool(true)),
+                ("DFFlagDebugPauseVoxelizer", Value::Bool(true)),
+                ("FFlagDisablePostFx", Value::Bool(true)),
+                ("FIntRenderShadowIntensity", Value::from(0)),
+                ("FIntFRMMinGrassDistance", Value::from(0)),
+                ("FIntFRMMaxGrassDistance", Value::from(0)),
+                ("FIntRenderGrassDetailStrands", Value::from(0)),
+                ("FFlagGlobalWindRendering", Value::Bool(false)),
+                ("DFIntCSGLevelOfDetailSwitchingDistance", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL12", Value::from(0)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(9999)),
+                ("FFlagTaskSchedulerLimitTargetFpsTo2402", Value::Bool(false)),
+            ]),
+            builtin: true,
+            file_name: Some("max_fps.json".to_string()),
+        },
+        JsonPreconfig {
+            id: "balanced_competitive".to_string(),
+            name: "Balanced Competitive (240 FPS)".to_string(),
+            category: "Competitive".to_string(),
+            description: "Sharp, responsive competitive preset: Direct3D 11, 0x MSAA, native DPI scaling, grass & post-FX off, 240 FPS target, and telemetry disabled.".to_string(),
+            flags: make_flag_map(&[
+                ("FFlagDebugGraphicsPreferD3D11", Value::Bool(true)),
+                ("FFlagDebugGraphicsDisableVulkan", Value::Bool(true)),
+                ("FIntDebugForceMSAASamples", Value::from(0)),
+                ("DFFlagDisableDPIScale", Value::Bool(true)),
+                ("FFlagDisablePostFx", Value::Bool(true)),
+                ("FIntFRMMinGrassDistance", Value::from(0)),
+                ("FIntFRMMaxGrassDistance", Value::from(0)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(240)),
+                ("FFlagDebugDisableTelemetryEphemeralCounter", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryEphemeralStat", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryEventIngest", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryPoint", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Counter", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Event", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Stat", Value::Bool(true)),
+            ]),
+            builtin: true,
+            file_name: Some("balanced_competitive.json".to_string()),
+        },
+        JsonPreconfig {
+            id: "potato_low_end".to_string(),
+            name: "Low-End / Potato PC (Minimum Load)".to_string(),
+            category: "Performance".to_string(),
+            description: "Strips rendering overhead to the absolute minimum for integrated GPUs and older laptops: FRM Quality 1, shadow culling max, flat sky, and Level 0 textures.".to_string(),
+            flags: make_flag_map(&[
+                ("DFIntDebugFRMQualityLevelOverride", Value::from(1)),
+                ("DFFlagTextureQualityOverrideEnabled", Value::Bool(true)),
+                ("DFIntTextureQualityOverride", Value::from(0)),
+                ("FIntDebugForceMSAASamples", Value::from(0)),
+                ("FFlagDisablePostFx", Value::Bool(true)),
+                ("FFlagDebugSkyGray", Value::Bool(true)),
+                ("DFFlagDebugPauseVoxelizer", Value::Bool(true)),
+                ("FIntRenderShadowIntensity", Value::from(0)),
+                ("FIntTerrainArraySliceSize", Value::from(4)),
+                ("FIntFRMMinGrassDistance", Value::from(0)),
+                ("FIntFRMMaxGrassDistance", Value::from(0)),
+                ("FFlagGlobalWindRendering", Value::Bool(false)),
+                ("DFIntCullFactorPixelThresholdShadowMapHighQuality", Value::from(2147483647)),
+                ("DFIntCullFactorPixelThresholdShadowMapLowQuality", Value::from(2147483647)),
+                ("DFIntCSGLevelOfDetailSwitchingDistance", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL12", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL23", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL34", Value::from(0)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(9999)),
+                ("FFlagTaskSchedulerLimitTargetFpsTo2402", Value::Bool(false)),
+            ]),
+            builtin: true,
+            file_name: Some("potato_low_end.json".to_string()),
+        },
+        JsonPreconfig {
+            id: "blox_fruits_clarity".to_string(),
+            name: "Blox Fruits PvP Clarity".to_string(),
+            category: "Game Specific".to_string(),
+            description: "Reduces heavy particle/post-FX clutter, Control Room shadow spikes, Skull Guitar X stalls, and background accessory LOD overhead for smooth PvP.".to_string(),
+            flags: make_flag_map(&[
+                ("FFlagDisablePostFx", Value::Bool(true)),
+                ("FIntRenderShadowIntensity", Value::from(0)),
+                ("DFFlagDebugPauseVoxelizer", Value::Bool(true)),
+                ("FIntRenderMaxShadowAtlasUsageBeforeDownscale", Value::from(0)),
+                ("DFIntTextureCompositorActiveJobs", Value::from(0)),
+                ("FFlagGlobalWindRendering", Value::Bool(false)),
+                ("DFIntCSGLevelOfDetailSwitchingDistance", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL12", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL23", Value::from(0)),
+                ("DFIntCSGLevelOfDetailSwitchingDistanceL34", Value::from(0)),
+                ("DFIntCullFactorPixelThresholdMainViewHighQuality", Value::from(10000)),
+                ("DFIntCullFactorPixelThresholdMainViewLowQuality", Value::from(10000)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(9999)),
+                ("FFlagTaskSchedulerLimitTargetFpsTo2402", Value::Bool(false)),
+            ]),
+            builtin: true,
+            file_name: Some("blox_fruits_clarity.json".to_string()),
+        },
+        JsonPreconfig {
+            id: "low_latency_minimal".to_string(),
+            name: "Low Latency & Zero Telemetry".to_string(),
+            category: "Competitive".to_string(),
+            description: "Minimal, clean latency-focused profile: Direct3D 11, native Alt+Enter fullscreen, DPI scale off, MSAA off, uncapped FPS, and all debug telemetry off.".to_string(),
+            flags: make_flag_map(&[
+                ("FFlagDebugGraphicsPreferD3D11", Value::Bool(true)),
+                ("FFlagHandleAltEnterFullscreenManually", Value::Bool(false)),
+                ("DFFlagDisableDPIScale", Value::Bool(true)),
+                ("FIntDebugForceMSAASamples", Value::from(0)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(9999)),
+                ("FFlagTaskSchedulerLimitTargetFpsTo2402", Value::Bool(false)),
+                ("FFlagDebugDisableTelemetryEphemeralCounter", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryEphemeralStat", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryEventIngest", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryPoint", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Counter", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Event", Value::Bool(true)),
+                ("FFlagDebugDisableTelemetryV2Stat", Value::Bool(true)),
+            ]),
+            builtin: true,
+            file_name: Some("low_latency_minimal.json".to_string()),
+        },
+        JsonPreconfig {
+            id: "visual_sharpness".to_string(),
+            name: "Clean Visuals & Sharpness".to_string(),
+            category: "Visuals".to_string(),
+            description: "Crisp visual quality without scaling blur: Direct3D 11, Level 3 textures, native DPI scaling preserved, built-in FPS counter, and 240 FPS target.".to_string(),
+            flags: make_flag_map(&[
+                ("FFlagDebugGraphicsPreferD3D11", Value::Bool(true)),
+                ("DFFlagTextureQualityOverrideEnabled", Value::Bool(true)),
+                ("DFIntTextureQualityOverride", Value::from(3)),
+                ("DFFlagDisableDPIScale", Value::Bool(true)),
+                ("FFlagDebugDisplayFPS", Value::Bool(true)),
+                ("DFIntTaskSchedulerTargetFps", Value::from(240)),
+            ]),
+            builtin: true,
+            file_name: Some("visual_sharpness.json".to_string()),
+        },
+    ]
+}
+
+/// Loads user-saved `.json` preconfigs from `data/preconfigs/`.
+pub fn list_saved_user_preconfigs() -> Vec<JsonPreconfig> {
+    let mut out = Vec::new();
+    let dir = preconfigs_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return out;
+    };
+    let mut entries: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(ToString::to_string) else {
+            continue;
+        };
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let mut flags = BTreeMap::new();
+        for (k, v) in obj {
+            if is_valid_fastflag_key(&k) {
+                flags.insert(k, v);
+            }
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&fname)
+            .replace(['_', '-'], " ");
+        out.push(JsonPreconfig {
+            id: format!("user:{fname}"),
+            name: stem,
+            category: "My Saved".to_string(),
+            description: format!("Custom saved JSON preconfig ({fname}) in data/preconfigs/."),
+            flags,
+            builtin: false,
+            file_name: Some(fname),
+        });
+    }
+    out
+}
+
+/// Saves Gorostrap's compiled effective FastFlags as a clean `.json` preconfig in `data/preconfigs/`.
+pub fn save_current_as_user_preconfig(name: &str, cfg: &AppConfig) -> Result<PathBuf, String> {
+    let stem = sanitize_preconfig_stem(name);
+    let dest = preconfigs_dir().join(format!("{stem}.json"));
+    let compiled = compile_effective_flags(cfg);
+    export_preconfig_to_path(&compiled, &dest)
+}
+
+/// Imports an external `.json` FastFlag profile into `data/preconfigs/`.
+pub fn import_user_preconfig_file(src: &Path) -> Result<String, String> {
+    let raw = fs::read_to_string(src).map_err(|e| format!("Failed reading JSON file: {e}"))?;
+    let parsed = import_flags_json(&raw)?;
+    if parsed.is_empty() {
+        return Err("No valid Roblox FastFlag keys found in that JSON file.".to_string());
+    }
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(sanitize_preconfig_stem)
+        .unwrap_or_else(|| "imported_preconfig".to_string());
+    let file_name = format!("{stem}.json");
+    let dest = preconfigs_dir().join(&file_name);
+    let pretty = export_flags_json(&parsed);
+    atomic_write_string(&dest, &pretty)?;
+    Ok(file_name)
+}
+
+/// Exports a single FastFlag map as a standard `.json` profile file at `dest`.
+pub fn export_preconfig_to_path(
+    flags: &BTreeMap<String, Value>,
+    dest: &Path,
+) -> Result<PathBuf, String> {
+    let pretty = format_preconfig_json(flags);
+    atomic_write_string(dest, &pretty)?;
+    Ok(dest.to_path_buf())
+}
+
+/// Exports all built-in preconfigs plus `gorostrap_current.json` into `dest_dir`.
+pub fn export_all_preconfigs_to_dir(dest_dir: &Path, cfg: &AppConfig) -> Result<usize, String> {
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", dest_dir.display()))?;
+    let mut count = 0usize;
+    for preset in builtin_json_preconfigs() {
+        let fname = preset
+            .file_name
+            .unwrap_or_else(|| format!("{}.json", preset.id));
+        export_preconfig_to_path(&preset.flags, &dest_dir.join(fname))?;
+        count += 1;
+    }
+    let current = compile_effective_flags(cfg);
+    export_preconfig_to_path(&current, &dest_dir.join("gorostrap_current.json"))?;
+    count += 1;
+    Ok(count)
+}
+
+/// Loads a `JsonPreconfig`'s flags into `cfg.fast_flags.custom_flags`.
+pub fn apply_preconfig_to_custom_flags(
+    preconfig: &JsonPreconfig,
+    cfg: &mut AppConfig,
+    replace_existing: bool,
+) -> usize {
+    if replace_existing {
+        cfg.fast_flags.custom_flags.clear();
+    }
+    for (k, v) in &preconfig.flags {
+        cfg.fast_flags
+            .custom_flags
+            .insert(k.clone(), format_flag_value(v));
+    }
+    preconfig.flags.len()
 }
 
 #[cfg(test)]
@@ -670,5 +994,27 @@ mod tests {
         assert_eq!(map.get("DFIntTaskSchedulerTargetFps"), Some(&Value::from(9999)));
         assert_eq!(map.get("FIntFRMMinGrassDistance"), Some(&Value::from(0)));
         assert_eq!(map.get("FFlagDebugDisplayFPS"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn validates_all_builtin_json_preconfigs_and_roundtrips() {
+        let presets = builtin_json_preconfigs();
+        assert!(presets.len() >= 6);
+        for p in &presets {
+            assert!(!p.flags.is_empty(), "preconfig {} must not be empty", p.id);
+            for key in p.flags.keys() {
+                assert!(
+                    is_valid_fastflag_key(key),
+                    "invalid FastFlag key '{}' in preconfig '{}'",
+                    key,
+                    p.id
+                );
+            }
+            let json = format_preconfig_json(&p.flags);
+            let parsed = import_flags_json(&json).expect("round-trip parse failed");
+            assert_eq!(parsed.len(), p.flags.len());
+        }
+        assert_eq!(sanitize_preconfig_stem("My PvP Pack!!"), "my_pvp_pack");
+        assert_eq!(sanitize_preconfig_stem("   "), "custom_preconfig");
     }
 }

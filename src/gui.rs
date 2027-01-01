@@ -12,16 +12,20 @@ use crate::accounts::{
 };
 use crate::config::{
     custom_presets_dir, load_accounts, load_private_servers, new_unique_id, parse_hex_rgb,
-    save_accounts, save_private_servers, AccountEntry, AnimationPack, AnimationSlot, AppConfig,
-    ControlRoomClearLevel, CursorTargetSlot, GpuSafePreset, KeepBodyMode, MeshDetailLevel,
-    MsaaQuality, NvidiaLodPreset, PrivateServerEntry, ProcessPriorityMode, RenderingMode,
-    TextureQuality, ThemeColors, ThemePreset, UniversalSafeMode,
+    preconfigs_dir, save_accounts, save_private_servers, AccountEntry, AnimationPack,
+    AnimationSlot, AppConfig, ControlRoomClearLevel, CursorTargetSlot, GpuSafePreset,
+    KeepBodyMode, MeshDetailLevel, MsaaQuality, NvidiaLodPreset, PrivateServerEntry,
+    ProcessPriorityMode, RenderingMode, TextureQuality, ThemeColors, ThemePreset,
+    UniversalSafeMode,
 };
 use crate::fastflags::{
-    apply_fastflags_to_roblox, clear_fastflags_on_disk, export_flags_json,
-    export_fleasion_fflag_profile, import_flags_json, import_user_preset_file,
-    list_user_preset_files, preset_flags_catalog, resolve_fastflag_key, scan_flags_with_cdn_merge,
-    ScannedFlagsCache,
+    apply_fastflags_to_roblox, apply_preconfig_to_custom_flags, builtin_json_preconfigs,
+    clear_fastflags_on_disk, compile_effective_flags, export_all_preconfigs_to_dir,
+    export_flags_json, export_fleasion_fflag_profile, export_preconfig_to_path,
+    format_preconfig_json, import_flags_json, import_user_preconfig_file,
+    import_user_preset_file, list_saved_user_preconfigs, list_user_preset_files,
+    preset_flags_catalog, resolve_fastflag_key, save_current_as_user_preconfig,
+    scan_flags_with_cdn_merge, JsonPreconfig, ScannedFlagsCache,
 };
 use crate::gbs::{
     has_gbs_backup, load_in_game_settings, restore_gbs_backup, save_in_game_settings,
@@ -175,8 +179,13 @@ pub struct GorostrapApp {
     status_toast: Arc<Mutex<String>>,
     busy_launching: Arc<AtomicBool>,
 
-    // Tab 1: Fast Flag Editor sub-page
+    // Tab 1: Fast Flag Editor & JSON Preconfig Library sub-pages
     ff_editor_open: bool,
+    ff_preconfigs_open: bool,
+    ff_preconfig_category: String,
+    ff_preconfig_preview_id: Option<String>,
+    ff_preconfig_save_name: String,
+    ff_user_preconfigs: Vec<JsonPreconfig>,
     ff_search: String,
     ff_selected_key: Option<String>,
     ff_new_key: String,
@@ -283,6 +292,7 @@ impl GorostrapApp {
         let private_servers = load_private_servers();
         let cleanup_stats = measure_cleanup_stats();
         let user_preset_files = list_user_preset_files();
+        let ff_user_preconfigs = list_saved_user_preconfigs();
         let uri_registered = is_roblox_uri_registered_to_gorostrap();
         let ico = ensure_gorostrap_ico(&cfg.settings.theme);
         let tray = Some(TrayService::start(ico));
@@ -347,6 +357,11 @@ impl GorostrapApp {
             status_toast: Arc::new(Mutex::new("Ready — 100% open-source & zero telemetry.".to_string())),
             busy_launching: Arc::new(AtomicBool::new(false)),
             ff_editor_open: false,
+            ff_preconfigs_open: false,
+            ff_preconfig_category: "All".to_string(),
+            ff_preconfig_preview_id: None,
+            ff_preconfig_save_name: String::new(),
+            ff_user_preconfigs,
             ff_search: String::new(),
             ff_selected_key: None,
             ff_new_key: String::new(),
@@ -992,6 +1007,19 @@ fn draw_edit_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
     painter.line_segment([egui::pos2(c.x - 6.0, c.y + 6.5), egui::pos2(c.x - 2.0, c.y + 6.0)], s);
 }
 
+fn draw_preconfig_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let s = Stroke::new(1.3_f32, color);
+    // Crisp layered document/JSON profile outline
+    let page = egui::Rect::from_min_max(
+        egui::pos2(c.x - 5.2, c.y - 6.2),
+        egui::pos2(c.x + 5.2, c.y + 6.2),
+    );
+    painter.rect_stroke(page, CornerRadius::same(1), s, egui::StrokeKind::Middle);
+    painter.line_segment([egui::pos2(c.x - 2.6, c.y - 2.4), egui::pos2(c.x + 2.6, c.y - 2.4)], s);
+    painter.line_segment([egui::pos2(c.x - 2.6, c.y + 0.4), egui::pos2(c.x + 2.6, c.y + 0.4)], s);
+    painter.line_segment([egui::pos2(c.x - 2.6, c.y + 3.2), egui::pos2(c.x + 1.0, c.y + 3.2)], s);
+}
+
 fn draw_nav_icon(painter: &egui::Painter, tab: SidebarTab, c: egui::Pos2, color: Color32) {
     let s = Stroke::new(1.25_f32, color);
     match tab {
@@ -1512,7 +1540,12 @@ impl eframe::App for GorostrapApp {
                 ui.add_space(14.0);
 
                 ScrollArea::vertical()
-                    .id_salt(("main_scroll", self.active_tab as u8, self.ff_editor_open))
+                    .id_salt((
+                        "main_scroll",
+                        self.active_tab as u8,
+                        self.ff_editor_open,
+                        self.ff_preconfigs_open,
+                    ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         // Small right inset so cards never collide with the scrollbar thumb
@@ -1527,6 +1560,8 @@ impl eframe::App for GorostrapApp {
                                 SidebarTab::FastFlags => {
                                     if self.ff_editor_open {
                                         self.render_fast_flag_editor(ui, &p);
+                                    } else if self.ff_preconfigs_open {
+                                        self.render_json_preconfigs_page(ui, &p);
                                     } else {
                                         self.render_fast_flags_tab(ui, &p);
                                     }
@@ -1681,6 +1716,7 @@ impl GorostrapApp {
                     self.active_tab = tab;
                     if tab != SidebarTab::FastFlags {
                         self.ff_editor_open = false;
+                        self.ff_preconfigs_open = false;
                     }
                     if tab == SidebarTab::Cleanup {
                         self.cleanup_stats = measure_cleanup_stats();
@@ -1916,6 +1952,63 @@ impl GorostrapApp {
         }
         if ed_resp.clicked() {
             self.ff_editor_open = true;
+        }
+        ui.add_space(4.0);
+
+        // 1b. Clickable `JSON Preconfig Library & Exporter` CardAction (matching Froststrap card style)
+        let pre_card_w = ui.available_width();
+        let (pre_rect, pre_resp) =
+            ui.allocate_exact_size(Vec2::new(pre_card_w, 60.0), egui::Sense::click());
+        if ui.is_rect_visible(pre_rect) {
+            let [pr, pg, pb, _] = p.panel.to_array();
+            let fill = if pre_resp.hovered() {
+                Color32::from_rgb(
+                    pr.saturating_add(7),
+                    pg.saturating_add(7),
+                    pb.saturating_add(7),
+                )
+            } else {
+                p.panel
+            };
+            ui.painter().rect(
+                pre_rect,
+                CornerRadius::same(5),
+                fill,
+                Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
+            );
+            draw_preconfig_icon(
+                ui.painter(),
+                egui::pos2(pre_rect.left() + 24.0, pre_rect.center().y),
+                p.text,
+            );
+            ui.painter().text(
+                egui::pos2(pre_rect.left() + 48.0, pre_rect.center().y - 8.5),
+                egui::Align2::LEFT_CENTER,
+                "JSON Preconfig Library & Exporter",
+                FontId::proportional(13.5),
+                p.text,
+            );
+            let pre_sub = format!(
+                "Browse 6 built-in optimization preconfigs + {} saved profile(s). Load, copy, or export standard .json files.",
+                self.ff_user_preconfigs.len()
+            );
+            ui.painter().text(
+                egui::pos2(pre_rect.left() + 48.0, pre_rect.center().y + 9.5),
+                egui::Align2::LEFT_CENTER,
+                pre_sub,
+                FontId::proportional(11.5),
+                p.muted,
+            );
+            draw_chevron_right(
+                ui.painter(),
+                egui::pos2(pre_rect.right() - 20.0, pre_rect.center().y),
+                p.muted,
+            );
+        }
+        if pre_resp.clicked() {
+            self.ff_user_preconfigs = list_saved_user_preconfigs();
+            self.ff_preconfigs_open = true;
         }
         ui.add_space(4.0);
 
@@ -2593,6 +2686,267 @@ impl GorostrapApp {
                 }
             }
         });
+
+        if dirty {
+            self.save_cfg();
+        }
+    }
+
+    fn render_json_preconfigs_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut dirty = false;
+
+        // Top toolbar: Back, Export Current, Export All, Import, Open Folder
+        card_frame(p).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if subtle_button(ui, p, "<- Back").clicked() {
+                    self.ff_preconfigs_open = false;
+                }
+                if accent_button(ui, p, "Export Current Compiled .json...").clicked() {
+                    if let Some(dest) = pick_save_file(
+                        &[("JSON Files (*.json)", "*.json")],
+                        "Export Current Gorostrap FastFlags JSON",
+                        "gorostrap_preconfig.json",
+                        "json",
+                    ) {
+                        let compiled = compile_effective_flags(&self.cfg);
+                        match export_preconfig_to_path(&compiled, &dest) {
+                            Ok(path) => self.set_toast(format!(
+                                "Exported {} compiled FastFlags to {}",
+                                compiled.len(),
+                                path.display()
+                            )),
+                            Err(e) => self.set_toast(format!("Export failed: {e}")),
+                        }
+                    }
+                }
+                if subtle_button(ui, p, "Export All Preconfigs to Folder").clicked() {
+                    let dir = preconfigs_dir();
+                    match export_all_preconfigs_to_dir(&dir, &self.cfg) {
+                        Ok(n) => {
+                            self.ff_user_preconfigs = list_saved_user_preconfigs();
+                            self.set_toast(format!(
+                                "Exported {n} standard .json preconfigs to {}",
+                                dir.display()
+                            ));
+                        }
+                        Err(e) => self.set_toast(format!("Export failed: {e}")),
+                    }
+                }
+                if subtle_button(ui, p, "Import .json").clicked() {
+                    if let Some(src) = pick_open_file(
+                        &[("JSON Files (*.json)", "*.json")],
+                        "Import FastFlag Preconfig JSON",
+                    ) {
+                        match import_user_preconfig_file(&src) {
+                            Ok(fname) => {
+                                self.ff_user_preconfigs = list_saved_user_preconfigs();
+                                self.set_toast(format!("Imported JSON preconfig '{fname}'."));
+                            }
+                            Err(e) => self.set_toast(e),
+                        }
+                    }
+                }
+                if subtle_button(ui, p, "Open Preconfigs Folder").clicked() {
+                    let dir = preconfigs_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder_in_explorer(&dir);
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Save current Gorostrap configuration as a reusable .json preconfig
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Save Active Flags as .json:")
+                        .color(p.text)
+                        .strong()
+                        .size(12.0),
+                );
+                ui.add(
+                    TextEdit::singleline(&mut self.ff_preconfig_save_name)
+                        .hint_text("e.g. my_pvp_setup")
+                        .desired_width(220.0),
+                );
+                if accent_button(ui, p, "+ Save Preconfig").clicked() {
+                    let name = if self.ff_preconfig_save_name.trim().is_empty() {
+                        "gorostrap_custom"
+                    } else {
+                        self.ff_preconfig_save_name.trim()
+                    };
+                    match save_current_as_user_preconfig(name, &self.cfg) {
+                        Ok(path) => {
+                            self.ff_preconfig_save_name.clear();
+                            self.ff_user_preconfigs = list_saved_user_preconfigs();
+                            self.set_toast(format!(
+                                "Saved current FastFlags preconfig to {}",
+                                path.display()
+                            ));
+                        }
+                        Err(e) => self.set_toast(format!("Save failed: {e}")),
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Category filter bar
+        ui.horizontal_wrapped(|ui| {
+            for cat in ["All", "Performance", "Competitive", "Game Specific", "Visuals", "My Saved"]
+            {
+                let active = self.ff_preconfig_category == cat;
+                let btn = egui::Button::new(
+                    RichText::new(cat)
+                        .color(if active { p.accent_text } else { p.text })
+                        .size(12.0),
+                )
+                .fill(if active { p.accent } else { p.panel_elevated })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if active { p.accent } else { p.border },
+                ))
+                .corner_radius(CornerRadius::same(14))
+                .min_size(Vec2::new(0.0, 26.0));
+                if ui.add(btn).clicked() {
+                    self.ff_preconfig_category = cat.to_string();
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // Combine built-in + user saved preconfigs
+        let mut all_preconfigs = builtin_json_preconfigs();
+        all_preconfigs.extend(self.ff_user_preconfigs.clone());
+
+        let filtered: Vec<JsonPreconfig> = all_preconfigs
+            .into_iter()
+            .filter(|pc| {
+                self.ff_preconfig_category == "All" || pc.category == self.ff_preconfig_category
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            card_frame(p).show(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        "No saved preconfigs in this category yet. Save your active flags above or import a .json file.",
+                    )
+                    .color(p.muted)
+                    .size(12.5),
+                );
+            });
+        } else {
+            let mut delete_user_file: Option<String> = None;
+
+            for pc in filtered {
+                card_frame(p).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&pc.name).color(p.text).strong().size(14.0));
+                        pill_badge(ui, &pc.category, p.text, p.panel_elevated);
+                        pill_badge(
+                            ui,
+                            &format!("{} flags", pc.flags.len()),
+                            p.success,
+                            Color32::from_rgba_unmultiplied(52, 211, 153, 22),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&pc.description).color(p.muted).size(11.5));
+                    ui.add_space(8.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        if accent_button(ui, p, "Load into Gorostrap").clicked() {
+                            let n = apply_preconfig_to_custom_flags(&pc, &mut self.cfg, true);
+                            dirty = true;
+                            self.set_toast(format!(
+                                "Loaded '{}' ({n} flags) into FastFlag Editor. Click Save or Save and Launch to write ClientAppSettings.json.",
+                                pc.name
+                            ));
+                        }
+                        if subtle_button(ui, p, "Merge Flags").clicked() {
+                            let n = apply_preconfig_to_custom_flags(&pc, &mut self.cfg, false);
+                            dirty = true;
+                            self.set_toast(format!("Merged {n} flags from '{}' into FastFlag Editor.", pc.name));
+                        }
+                        if subtle_button(ui, p, "Copy JSON").clicked() {
+                            let json = format_preconfig_json(&pc.flags);
+                            ui.ctx().copy_text(json);
+                            self.set_toast(format!("Copied '{}' JSON to clipboard.", pc.name));
+                        }
+                        if subtle_button(ui, p, "Export .json...").clicked() {
+                            let default_name = pc
+                                .file_name
+                                .clone()
+                                .unwrap_or_else(|| format!("{}.json", pc.id));
+                            if let Some(dest) = pick_save_file(
+                                &[("JSON Files (*.json)", "*.json")],
+                                &format!("Export '{}'", pc.name),
+                                &default_name,
+                                "json",
+                            ) {
+                                match export_preconfig_to_path(&pc.flags, &dest) {
+                                    Ok(path) => self.set_toast(format!(
+                                        "Exported '{}' to {}",
+                                        pc.name,
+                                        path.display()
+                                    )),
+                                    Err(e) => self.set_toast(format!("Export failed: {e}")),
+                                }
+                            }
+                        }
+                        let is_previewing =
+                            self.ff_preconfig_preview_id.as_deref() == Some(pc.id.as_str());
+                        if subtle_button(
+                            ui,
+                            p,
+                            if is_previewing { "Hide JSON" } else { "Preview JSON" },
+                        )
+                        .clicked()
+                        {
+                            self.ff_preconfig_preview_id = if is_previewing {
+                                None
+                            } else {
+                                Some(pc.id.clone())
+                            };
+                        }
+                        if !pc.builtin {
+                            if let Some(ref fname) = pc.file_name {
+                                if danger_button(ui, p, "Delete").clicked() {
+                                    delete_user_file = Some(fname.clone());
+                                }
+                            }
+                        }
+                    });
+
+                    if self.ff_preconfig_preview_id.as_deref() == Some(pc.id.as_str()) {
+                        ui.add_space(8.0);
+                        let mut preview_text = format_preconfig_json(&pc.flags);
+                        ScrollArea::vertical()
+                            .id_salt(("preconfig_preview", &pc.id))
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::multiline(&mut preview_text)
+                                        .code_editor()
+                                        .interactive(false)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+
+            if let Some(fname) = delete_user_file {
+                let _ = std::fs::remove_file(preconfigs_dir().join(&fname));
+                self.ff_user_preconfigs = list_saved_user_preconfigs();
+                self.set_toast(format!("Deleted saved preconfig '{fname}'."));
+            }
+        }
 
         if dirty {
             self.save_cfg();

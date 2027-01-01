@@ -18,7 +18,8 @@ It implements the legitimate optimization, customization, and quality-of-life fe
 
 ## Features
 
-- **Fast Flags & Binary Flag Scanner**
+- **Fast Flags, JSON Preconfig Library & Binary Flag Scanner**
+  - Built-in **JSON Preconfig Library & Exporter** with 6 curated optimization `.json` profiles (Max FPS, Balanced Competitive, Low-End / Potato PC, Blox Fruits PvP Clarity, Low Latency & Zero Telemetry, Clean Visuals) plus custom saved `.json` preconfigs in `data/preconfigs/` — preview, load/merge into `ClientAppSettings.json`, copy JSON, or export standard `{ "FlagName": value }` `.json` files anywhere.
   - Scans your installed `RobloxPlayerBeta.exe` (including `FFlag`/`DFFlag`/`FInt`/`DFInt`/`FFloat`/`DFFloat`/`FString`/`FLog`) and merges Roblox's public `PCDesktopClient` allowlist.
   - Inline-editable Fast Flag Editor with live **Scanned Flags Browser**, unprefixed name resolution, 1-click **Purge Unavailable**, Preset Flags catalog, Copy All, Import/Export JSON, and live **Unapplied Changes** indicator.
   - One-click controls for Rendering Mode (Direct3D 11 / 10 / Vulkan / OpenGL), MSAA, Texture Quality, DPI Scaling, Gray Sky, Pause Voxelizer, Disable Grass, Override Graphics Quality, Mesh Details, FPS Cap / Uncapper (`Find` unlocks beyond 240), Show FPS, Apply Rate, and Reset Defaults.

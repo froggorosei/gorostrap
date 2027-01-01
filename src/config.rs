@@ -63,6 +63,10 @@ pub fn custom_presets_dir() -> PathBuf {
     data_dir().join("custom_presets")
 }
 
+pub fn preconfigs_dir() -> PathBuf {
+    data_dir().join("preconfigs")
+}
+
 pub fn backups_dir() -> PathBuf {
     app_root_dir().join("backups")
 }
@@ -81,6 +85,7 @@ pub fn ensure_app_dirs() {
         cursors_dir(),
         fonts_dir(),
         custom_presets_dir(),
+        preconfigs_dir(),
         backups_dir(),
     ] {
         let _ = fs::create_dir_all(dir);
