@@ -39,9 +39,10 @@ use crate::mods::{
 };
 use crate::nvapi::{apply_nvidia_drs_preset, is_nvapi_available};
 use crate::optimizer::{
-    clamp_anti_afk_interval_secs, close_companion_programs, run_roblox_ping_check,
-    sample_live_perf, send_anti_afk_nudge, set_keep_awake, sweep_orphaned_crash_handlers,
-    trim_roblox_working_sets, DiscordRpcClient, LivePerfSnapshot, PingResult,
+    apply_pre_launch_optimizations, clamp_anti_afk_interval_secs, close_companion_programs,
+    run_roblox_ping_check, sample_live_perf, send_anti_afk_nudge, set_keep_awake,
+    sweep_orphaned_crash_handlers, trim_roblox_working_sets, DiscordRpcClient, LivePerfSnapshot,
+    PingResult,
 };
 use crate::roblox::{
     clear_roblox_cache, clear_roblox_logs, clear_shader_caches, download_or_reinstall_roblox,
@@ -267,9 +268,12 @@ pub struct GorostrapApp {
     sidebar_collapsed: bool,
     dwm_caption_retries: u8,
     tray: Option<TrayService>,
+    tray_ctx_bound: bool,
     hidden_to_tray: bool,
     allow_real_close: bool,
     discord_rpc_active: Arc<AtomicBool>,
+    discord_rpc_app_id: Arc<Mutex<String>>,
+    discord_rpc_status: Arc<Mutex<String>>,
     last_anti_afk: bool,
 
     // Shared async runtime
@@ -321,28 +325,44 @@ impl GorostrapApp {
         }
 
         let discord_rpc_active = Arc::new(AtomicBool::new(cfg.settings.discord_rpc));
+        let discord_rpc_app_id = Arc::new(Mutex::new(cfg.settings.discord_app_id.clone()));
+        let discord_rpc_status = Arc::new(Mutex::new("Disabled".to_string()));
         let rpc_flag = Arc::clone(&discord_rpc_active);
-        let rpc_app_id = cfg.settings.discord_app_id.clone();
+        let rpc_app_id_ref = Arc::clone(&discord_rpc_app_id);
+        let rpc_status_ref = Arc::clone(&discord_rpc_status);
         std::thread::spawn(move || {
             let mut client = DiscordRpcClient::new();
             loop {
                 if rpc_flag.load(Ordering::Relaxed) {
+                    let app_id = rpc_app_id_ref
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
                     let count = crate::win_util::list_roblox_pids().len();
                     let state = if count > 0 {
                         format!("Playing Roblox ({count} active)")
                     } else {
                         "Idle in Gorostrap".to_string()
                     };
-                    let _ = client.set_activity(
-                        &rpc_app_id,
+                    let status_msg = match client.set_activity(
+                        &app_id,
                         "Gorostrap — Open-Source Optimizer",
                         &state,
                         rpc_epoch,
-                    );
+                    ) {
+                        Ok(()) => "Connected to Discord".to_string(),
+                        Err(e) => e,
+                    };
+                    if let Ok(mut s) = rpc_status_ref.lock() {
+                        *s = status_msg;
+                    }
                 } else {
                     client.disconnect();
+                    if let Ok(mut s) = rpc_status_ref.lock() {
+                        *s = "Disabled".to_string();
+                    }
                 }
-                std::thread::sleep(Duration::from_secs(12));
+                std::thread::sleep(Duration::from_secs(6));
             }
         });
 
@@ -421,9 +441,12 @@ impl GorostrapApp {
             sidebar_collapsed: false,
             dwm_caption_retries: 0,
             tray,
+            tray_ctx_bound: false,
             hidden_to_tray: false,
             allow_real_close: false,
             discord_rpc_active,
+            discord_rpc_app_id,
+            discord_rpc_status,
             last_anti_afk: anti_afk,
             rt,
         }
@@ -439,10 +462,23 @@ impl GorostrapApp {
         self.pending_apply = true;
         if let Err(e) = self.cfg.save() {
             self.set_toast(format!("Config save error: {e}"));
+            return;
+        }
+        // Auto-write ClientAppSettings.json immediately so browser launches always pick up changes
+        if let Some((_, ref dir)) = self.installed_roblox {
+            let allow = if self.scanned_set.is_empty() {
+                None
+            } else {
+                Some(&self.scanned_set)
+            };
+            if apply_fastflags_to_roblox(dir, &self.cfg, allow).is_ok() {
+                self.pending_apply = false;
+            }
         }
     }
 
     fn apply_all_now(&mut self) {
+        let _ = self.cfg.save();
         if let Some((_, ref dir)) = self.installed_roblox {
             let allow = if self.scanned_set.is_empty() {
                 None
@@ -452,9 +488,19 @@ impl GorostrapApp {
             match apply_fastflags_to_roblox(dir, &self.cfg, allow) {
                 Ok(res) => {
                     let _ = apply_all_mods(dir, &self.cfg);
+                    let player_exe = dir.join("RobloxPlayerBeta.exe");
+                    if player_exe.is_file() {
+                        apply_pre_launch_optimizations(&player_exe, &self.cfg);
+                    }
+                    if self.cfg.fast_flags.fps_uncap_discovered
+                        || self.cfg.fast_flags.target_fps != 240
+                    {
+                        let _ = sync_gbs_fps_cap(self.cfg.fast_flags.target_fps);
+                        self.gbs = load_in_game_settings();
+                    }
                     self.pending_apply = false;
                     self.set_toast(format!(
-                        "Applied {} FastFlags & mods to Roblox ({} unavailable stripped).",
+                        "Applied {} FastFlags, mods & optimizations to Roblox ({} unavailable stripped).",
                         res.applied_count, res.stripped_unavailable
                     ));
                 }
@@ -872,9 +918,22 @@ impl GorostrapApp {
             }
         }
 
-        // Sync Discord RPC toggle
+        // Bind egui context into TrayService once so tray clicks always wake the event loop
+        if !self.tray_ctx_bound {
+            if let Some(ref tray) = self.tray {
+                tray.set_egui_ctx(ctx.clone());
+                self.tray_ctx_bound = true;
+            }
+        }
+
+        // Sync Discord RPC toggle & App ID live
         self.discord_rpc_active
             .store(self.cfg.settings.discord_rpc, Ordering::Relaxed);
+        if let Ok(mut id_slot) = self.discord_rpc_app_id.lock() {
+            if *id_slot != self.cfg.settings.discord_app_id {
+                *id_slot = self.cfg.settings.discord_app_id.clone();
+            }
+        }
 
         // Poll System Tray events
         let events = self
@@ -2990,7 +3049,7 @@ impl GorostrapApp {
             "Applies safe texture-LOD / post-FX performance flags + Windows High-Performance GPU preference.",
             &mut self.cfg.safe_flags.gpu_profile_enabled,
         );
-        dirty |= setting_dropdown_card(
+        if setting_dropdown_card(
             ui,
             p,
             "safe_gpu_preset",
@@ -2998,7 +3057,12 @@ impl GorostrapApp {
             "Preset 1 emphasizes maximum smoothness; No Blur keeps edges crisp while disabling heavy post-FX.",
             &mut self.cfg.safe_flags.gpu_preset,
             GpuSafePreset::ALL,
-        );
+        ) {
+            if self.cfg.safe_flags.gpu_preset != GpuSafePreset::Off {
+                self.cfg.safe_flags.gpu_profile_enabled = true;
+            }
+            dirty = true;
+        }
 
         // Direct NVIDIA DRS Driver LOD Bias Control (`nvapi64.dll`, zero external tools needed)
         let nv_ready = self.nvapi_available.load(Ordering::Relaxed);
@@ -3063,14 +3127,18 @@ impl GorostrapApp {
         });
 
         section_heading(ui, p, "Universal Fast Flags");
-        dirty |= setting_toggle_card(
+        let mut mods_changed = false;
+        if setting_toggle_card(
             ui,
             p,
             "Apply Universal Fast Flags",
             "Safe, 100% client-side visual stripping profiles that work across NVIDIA, AMD, Intel & iGPUs.",
             &mut self.cfg.safe_flags.universal_enabled,
-        );
-        dirty |= setting_dropdown_card(
+        ) {
+            dirty = true;
+            mods_changed = true;
+        }
+        if setting_dropdown_card(
             ui,
             p,
             "safe_universal_mode",
@@ -3078,8 +3146,14 @@ impl GorostrapApp {
             "Extreme = ultra smooth; No Render = strips lighting & post-FX; No Textures = backs up & strips platform material textures.",
             &mut self.cfg.safe_flags.universal_mode,
             UniversalSafeMode::ALL,
-        );
-        dirty |= setting_dropdown_card(
+        ) {
+            if self.cfg.safe_flags.universal_mode != UniversalSafeMode::Off {
+                self.cfg.safe_flags.universal_enabled = true;
+            }
+            dirty = true;
+            mods_changed = true;
+        }
+        if setting_dropdown_card(
             ui,
             p,
             "safe_keep_body",
@@ -3087,7 +3161,12 @@ impl GorostrapApp {
             "Keeps players clearly visible (dark silhouette or matte neutral) while visuals are stripped.",
             &mut self.cfg.safe_flags.keep_body,
             KeepBodyMode::ALL,
-        );
+        ) {
+            if self.cfg.safe_flags.keep_body != KeepBodyMode::Off {
+                self.cfg.safe_flags.universal_enabled = true;
+            }
+            dirty = true;
+        }
 
         section_heading(ui, p, "Standalone Flags");
         info_callout(
@@ -3103,13 +3182,16 @@ impl GorostrapApp {
             "Minimizes character animation LOD updates for extra CPU headroom.",
             &mut self.cfg.safe_flags.no_animations,
         );
-        dirty |= setting_toggle_card(
+        if setting_toggle_card(
             ui,
             p,
             "No Sounds",
-            "Reversibly replaces stock game sounds with silent stubs (restored automatically when turned off).",
+            "Reversibly moves stock Roblox sounds (.mp3/.ogg/.wav) to backup and restores them automatically when turned off.",
             &mut self.cfg.safe_flags.no_sounds,
-        );
+        ) {
+            dirty = true;
+            mods_changed = true;
+        }
         dirty |= setting_dropdown_card(
             ui,
             p,
@@ -3161,6 +3243,11 @@ impl GorostrapApp {
 
         if dirty {
             self.save_cfg();
+            if mods_changed {
+                if let Some((_, ref dir)) = self.installed_roblox {
+                    let _ = apply_all_mods(dir, &self.cfg);
+                }
+            }
         }
     }
 }
@@ -3611,6 +3698,12 @@ impl GorostrapApp {
                         215.0,
                     ) {
                         dirty = true;
+                        if let Some((_, ref dir)) = self.installed_roblox {
+                            match crate::mods::apply_cursor_mod(dir, &self.cfg) {
+                                Ok(m) => self.set_toast(m),
+                                Err(e) => self.set_toast(e),
+                            }
+                        }
                     }
                 });
             });
@@ -3861,14 +3954,19 @@ impl GorostrapApp {
     fn render_custom_mods_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut dirty = false;
 
+        let mut sky_mod_changed = false;
+
         card_frame(p).show(ui, |ui| {
-            dirty |= setting_toggle_row(
+            if setting_toggle_row(
                 ui,
                 p,
                 "Enable Mods",
                 "Master switch for built-in visual presets and imported JSON flag presets (zero hosts-file MITM).",
                 &mut self.cfg.custom_mods.enabled,
-            );
+            ) {
+                dirty = true;
+                sky_mod_changed = true;
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if accent_button(ui, p, "Import Preset (.json)").clicked() {
@@ -3902,21 +4000,32 @@ impl GorostrapApp {
 
         section_heading(ui, p, "Built-In Presets");
         card_frame(p).show(ui, |ui| {
-            dirty |= setting_toggle_row(
+            if setting_toggle_row(
                 ui,
                 p,
                 "Purple Sky",
                 "Applies a clean, reversible purple skybox override to Roblox's sky textures.",
                 &mut self.cfg.custom_mods.purple_sky,
-            );
+            ) {
+                if self.cfg.custom_mods.purple_sky {
+                    self.cfg.custom_mods.enabled = true;
+                }
+                dirty = true;
+                sky_mod_changed = true;
+            }
             ui.separator();
-            dirty |= setting_toggle_row(
+            if setting_toggle_row(
                 ui,
                 p,
                 "Purple Portal",
                 "Visual clarity & portal highlight preset (Blox Fruits).",
                 &mut self.cfg.custom_mods.purple_portal,
-            );
+            ) {
+                if self.cfg.custom_mods.purple_portal {
+                    self.cfg.custom_mods.enabled = true;
+                }
+                dirty = true;
+            }
         });
 
         section_heading(ui, p, "Installed User Presets");
@@ -3943,6 +4052,7 @@ impl GorostrapApp {
                             }
                             if toggle_switch(ui, p, &mut enabled).changed() {
                                 if enabled {
+                                    self.cfg.custom_mods.enabled = true;
                                     self.cfg
                                         .custom_mods
                                         .enabled_user_presets
@@ -3973,6 +4083,11 @@ impl GorostrapApp {
 
         if dirty {
             self.save_cfg();
+            if sky_mod_changed {
+                if let Some((_, ref dir)) = self.installed_roblox {
+                    let _ = apply_all_mods(dir, &self.cfg);
+                }
+            }
         }
     }
 }
@@ -4669,13 +4784,45 @@ impl GorostrapApp {
                 &mut self.cfg.settings.close_to_tray,
             );
 
-            dirty |= setting_toggle_card(
-                ui,
-                p,
-                "Discord Rich Presence",
-                "Show Gorostrap status on your Discord profile via local Discord IPC while running.",
-                &mut self.cfg.settings.discord_rpc,
-            );
+            setting_card(ui, p, |ui| {
+                dirty |= setting_toggle_row(
+                    ui,
+                    p,
+                    "Discord Rich Presence",
+                    "Show Gorostrap status on your Discord profile via local Discord IPC while running.",
+                    &mut self.cfg.settings.discord_rpc,
+                );
+                if self.cfg.settings.discord_rpc {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    let rpc_st = self
+                        .discord_rpc_status
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "Connecting...".to_string());
+                    let connected = rpc_st.starts_with("Connected");
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            &rpc_st,
+                            if connected { p.success } else { p.warning },
+                            p.panel_elevated,
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("App ID:").color(p.muted).size(11.5));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.cfg.settings.discord_app_id)
+                                    .desired_width(180.0),
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                    });
+                }
+            });
 
             setting_card(ui, p, |ui| {
                 dirty |= setting_toggle_row(

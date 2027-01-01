@@ -32,12 +32,25 @@ pub enum TrayEvent {
 }
 
 static TRAY_TX: OnceLock<std::sync::Mutex<Option<Sender<TrayEvent>>>> = OnceLock::new();
+static TRAY_EGUI_CTX: OnceLock<std::sync::Mutex<Option<eframe::egui::Context>>> = OnceLock::new();
 
 fn emit_event(ev: TrayEvent) {
+    // Directly restore main window on Win32 before waking egui, because `SW_HIDE` pauses
+    // `eframe::App::update` repainting until the window is visible again.
+    if ev == TrayEvent::ShowWindow {
+        crate::win_util::set_own_window_visible(true);
+    }
     if let Some(lock) = TRAY_TX.get() {
         if let Ok(guard) = lock.lock() {
             if let Some(tx) = guard.as_ref() {
                 let _ = tx.send(ev);
+            }
+        }
+    }
+    if let Some(ctx_lock) = TRAY_EGUI_CTX.get() {
+        if let Ok(guard) = ctx_lock.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                ctx.request_repaint();
             }
         }
     }
@@ -187,6 +200,13 @@ impl TrayService {
         });
 
         Self { rx, hwnd_raw }
+    }
+
+    pub fn set_egui_ctx(&self, ctx: eframe::egui::Context) {
+        let slot = TRAY_EGUI_CTX.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(mut g) = slot.lock() {
+            *g = Some(ctx);
+        }
     }
 
     pub fn poll_events(&self) -> Vec<TrayEvent> {

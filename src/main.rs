@@ -53,7 +53,12 @@ fn main() {
             .enable_all()
             .build()
         {
-            let _ = rt.block_on(accounts::launch_roblox(&cfg, None, None, Some(uri_arg)));
+            let _ = rt.block_on(accounts::launch_roblox_and_wait_post(
+                &cfg,
+                None,
+                None,
+                Some(uri_arg),
+            ));
         }
         return;
     }

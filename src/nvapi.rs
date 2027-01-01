@@ -101,12 +101,30 @@ struct NvDrsProfile {
 }
 
 #[repr(C)]
-struct NvDrsApplicationV1 {
+struct NvDrsApplicationV4 {
     version: u32,
     is_predefined: u32,
     app_name: [u16; NVAPI_UNICODE_STRING_MAX],
     user_friendly_name: [u16; NVAPI_UNICODE_STRING_MAX],
     launcher: [u16; NVAPI_UNICODE_STRING_MAX],
+    file_in_folder: [u16; NVAPI_UNICODE_STRING_MAX],
+    bitvector1: u32,
+    command_line: [u16; NVAPI_UNICODE_STRING_MAX],
+}
+
+impl NvDrsApplicationV4 {
+    fn new(app_name: &str, friendly_name: &str) -> Box<Self> {
+        Box::new(Self {
+            version: make_nvapi_version::<Self>(4),
+            is_predefined: 0,
+            app_name: str_to_nv_unicode(app_name),
+            user_friendly_name: str_to_nv_unicode(friendly_name),
+            launcher: [0u16; NVAPI_UNICODE_STRING_MAX],
+            file_in_folder: [0u16; NVAPI_UNICODE_STRING_MAX],
+            bitvector1: 0,
+            command_line: [0u16; NVAPI_UNICODE_STRING_MAX],
+        })
+    }
 }
 
 const fn make_nvapi_version<T>(ver: u32) -> u32 {
@@ -136,12 +154,12 @@ type CreateProfileFn =
 type FindProfileByNameFn =
     unsafe extern "C" fn(*mut c_void, *mut u16, *mut *mut c_void) -> i32;
 type CreateApplicationFn =
-    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut NvDrsApplicationV1) -> i32;
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut NvDrsApplicationV4) -> i32;
 type FindApplicationByNameFn = unsafe extern "C" fn(
     *mut c_void,
     *mut u16,
     *mut *mut c_void,
-    *mut NvDrsApplicationV1,
+    *mut NvDrsApplicationV4,
 ) -> i32;
 type SetSettingFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut NvDrsSetting) -> i32;
 type DeleteProfileSettingFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u32) -> i32;
@@ -281,19 +299,13 @@ unsafe fn find_or_create_roblox_profile(
 ) -> Result<(*mut c_void, &'static str), String> {
     // 1. Locate whichever NVIDIA profile already owns `RobloxPlayerBeta.exe`
     let mut app_name = str_to_nv_unicode("RobloxPlayerBeta.exe");
-    let mut app = Box::new(NvDrsApplicationV1 {
-        version: make_nvapi_version::<NvDrsApplicationV1>(1),
-        is_predefined: 0,
-        app_name: [0u16; NVAPI_UNICODE_STRING_MAX],
-        user_friendly_name: [0u16; NVAPI_UNICODE_STRING_MAX],
-        launcher: [0u16; NVAPI_UNICODE_STRING_MAX],
-    });
+    let mut app = NvDrsApplicationV4::new("", "");
     let mut profile: *mut c_void = std::ptr::null_mut();
     if (api.find_application_by_name)(session, app_name.as_mut_ptr(), &mut profile, &mut *app)
         == NVAPI_OK
         && !profile.is_null()
     {
-        return Ok((profile, "Existing RobloxProfile"));
+        return Ok((profile, "Existing Roblox Profile"));
     }
 
     // 2. Fallback: look up NVIDIA's built-in "Roblox" profile or our "Gorostrap Roblox" profile
@@ -304,13 +316,7 @@ unsafe fn find_or_create_roblox_profile(
             && !p.is_null()
         {
             // Ensure RobloxPlayerBeta.exe is attached to it (ignore duplicate-app errors)
-            let mut attach = Box::new(NvDrsApplicationV1 {
-                version: make_nvapi_version::<NvDrsApplicationV1>(1),
-                is_predefined: 0,
-                app_name: str_to_nv_unicode("RobloxPlayerBeta.exe"),
-                user_friendly_name: str_to_nv_unicode("Roblox Player"),
-                launcher: [0u16; NVAPI_UNICODE_STRING_MAX],
-            });
+            let mut attach = NvDrsApplicationV4::new("RobloxPlayerBeta.exe", "Roblox Player");
             let _ = (api.create_application)(session, p, &mut *attach);
             return Ok((p, label));
         }
@@ -329,13 +335,7 @@ unsafe fn find_or_create_roblox_profile(
     if st != NVAPI_OK || profile.is_null() {
         return Err(format!("NvAPI_DRS_CreateProfile failed (status {st})."));
     }
-    let mut attach = Box::new(NvDrsApplicationV1 {
-        version: make_nvapi_version::<NvDrsApplicationV1>(1),
-        is_predefined: 0,
-        app_name: str_to_nv_unicode("RobloxPlayerBeta.exe"),
-        user_friendly_name: str_to_nv_unicode("Roblox Player"),
-        launcher: [0u16; NVAPI_UNICODE_STRING_MAX],
-    });
+    let mut attach = NvDrsApplicationV4::new("RobloxPlayerBeta.exe", "Roblox Player");
     let _ = (api.create_application)(session, profile, &mut *attach);
     Ok((profile, "Gorostrap Roblox"))
 }
@@ -488,15 +488,41 @@ mod tests {
         assert_eq!(std::mem::size_of::<NvDrsSettingUnion>(), 4100);
         assert_eq!(std::mem::size_of::<NvDrsSetting>(), 12320);
         assert_eq!(std::mem::size_of::<NvDrsProfile>(), 4116);
-        assert_eq!(std::mem::size_of::<NvDrsApplicationV1>(), 12296);
+        assert_eq!(std::mem::size_of::<NvDrsApplicationV4>(), 20492);
         assert_eq!(make_nvapi_version::<NvDrsProfile>(1), 0x0001_1014);
         assert_eq!(make_nvapi_version::<NvDrsSetting>(1), 0x0001_3020);
+        assert_eq!(make_nvapi_version::<NvDrsApplicationV4>(4), 0x0004_500C);
     }
 
     #[test]
     fn probes_nvapi_safely_without_panicking() {
         match load_nvapi() {
-            Ok(_) => eprintln!("NVAPI probe result: READY"),
+            Ok(api) => unsafe {
+                let mut session: *mut c_void = std::ptr::null_mut();
+                let st_create = (api.create_session)(&mut session);
+                assert_eq!(st_create, NVAPI_OK, "NvAPI_DRS_CreateSession failed");
+                let guard = SessionGuard {
+                    api,
+                    handle: session,
+                };
+                let st_load = (api.load_settings)(guard.handle);
+                assert_eq!(st_load, NVAPI_OK, "NvAPI_DRS_LoadSettings failed");
+                let mut app_name = str_to_nv_unicode("RobloxPlayerBeta.exe");
+                let mut app = NvDrsApplicationV4::new("", "");
+                let mut profile: *mut c_void = std::ptr::null_mut();
+                let st_find = (api.find_application_by_name)(
+                    guard.handle,
+                    app_name.as_mut_ptr(),
+                    &mut profile,
+                    &mut *app,
+                );
+                eprintln!(
+                    "NVAPI DRS read-only probe: session=OK load=OK find_roblox_status={st_find} has_profile={}",
+                    !profile.is_null()
+                );
+                // Must NEVER fail with NVAPI_INCOMPATIBLE_STRUCT_VERSION (-9)
+                assert_ne!(st_find, -9, "NVDRS_APPLICATION_V4 struct version mismatch!");
+            },
             Err(e) => eprintln!("NVAPI probe result: {e}"),
         }
     }

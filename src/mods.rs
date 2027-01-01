@@ -209,6 +209,51 @@ fn restore_file_from_backup(dst: &Path, backup_rel: &str) -> bool {
     false
 }
 
+/// Copies a directory recursively (used as fallback when moving across drive letters on Windows).
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)?.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Cross-drive-safe directory move (`fs::rename` fast path + copy & remove fallback).
+fn move_dir_safe(src: &Path, dst: &Path) -> bool {
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(src, dst).is_ok() {
+        return true;
+    }
+    if copy_dir_recursive(src, dst).is_ok() {
+        let _ = fs::remove_dir_all(src);
+        return true;
+    }
+    false
+}
+
+/// Cross-drive-safe file move (`fs::rename` fast path + copy & remove fallback).
+fn move_file_safe(src: &Path, dst: &Path) -> bool {
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(src, dst).is_ok() {
+        return true;
+    }
+    if fs::copy(src, dst).is_ok() {
+        let _ = fs::remove_file(src);
+        return true;
+    }
+    false
+}
+
 pub fn apply_cursor_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, String> {
     let cursor_dir = version_dir
         .join("content")
@@ -219,20 +264,28 @@ pub fn apply_cursor_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, S
         return Ok("Cursor directory not present in Roblox install.".to_string());
     }
 
+    let all_slots = ["ArrowCursor.png", "ArrowFarCursor.png", "IBeamCursor.png"];
     let targets: &[&str] = match cfg.mods.cursor_slot {
-        CursorTargetSlot::AllCursors => &["ArrowCursor.png", "ArrowFarCursor.png", "IBeamCursor.png"],
+        CursorTargetSlot::AllCursors => &all_slots,
         CursorTargetSlot::ArrowOnly => &["ArrowCursor.png", "ArrowFarCursor.png"],
         CursorTargetSlot::IBeamOnly => &["IBeamCursor.png"],
     };
 
     if cfg.mods.active_cursor_id == "default" {
         let mut restored = 0usize;
-        for name in ["ArrowCursor.png", "ArrowFarCursor.png", "IBeamCursor.png"] {
+        for name in all_slots {
             if restore_file_from_backup(&cursor_dir.join(name), &format!("cursors/{name}")) {
                 restored += 1;
             }
         }
         return Ok(format!("Restored stock Roblox cursor ({restored} files)."));
+    }
+
+    // Restore any slots not currently targeted (so switching AllCursors -> ArrowOnly restores IBeam)
+    for name in all_slots {
+        if !targets.contains(&name) {
+            let _ = restore_file_from_backup(&cursor_dir.join(name), &format!("cursors/{name}"));
+        }
     }
 
     let png_bytes = if cfg.mods.active_cursor_id == "classic_white" {
@@ -301,10 +354,12 @@ pub fn apply_font_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, Str
         return Ok("Roblox fonts/families directory not found.".to_string());
     }
 
-    let installed_custom = fonts_root.join("GorostrapCustomFont.ttf");
+    let installed_ttf = fonts_root.join("GorostrapCustomFont.ttf");
+    let installed_otf = fonts_root.join("GorostrapCustomFont.otf");
 
     if cfg.mods.active_font_id == "default" {
-        let _ = fs::remove_file(&installed_custom);
+        let _ = fs::remove_file(&installed_ttf);
+        let _ = fs::remove_file(&installed_otf);
         let mut restored = 0usize;
         if let Ok(rd) = fs::read_dir(&families_dir) {
             for entry in rd.flatten() {
@@ -330,8 +385,20 @@ pub fn apply_font_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, Str
     if !src.is_file() {
         return Err(format!("Saved font file missing: {}", src.display()));
     }
+    let is_otf = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("otf"));
+    let installed_name = if is_otf {
+        "GorostrapCustomFont.otf"
+    } else {
+        "GorostrapCustomFont.ttf"
+    };
+    let installed_custom = fonts_root.join(installed_name);
+    let _ = fs::remove_file(if is_otf { &installed_ttf } else { &installed_otf });
     fs::copy(&src, &installed_custom)
         .map_err(|e| format!("Failed installing custom font into Roblox: {e}"))?;
+    let rbx_font_uri = format!("rbxasset://fonts/{installed_name}");
 
     let mut patched = 0usize;
     if let Ok(rd) = fs::read_dir(&families_dir) {
@@ -350,9 +417,7 @@ pub fn apply_font_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, Str
                                 if let Some(obj) = face.as_object_mut() {
                                     obj.insert(
                                         "assetId".to_string(),
-                                        serde_json::Value::String(
-                                            "rbxasset://fonts/GorostrapCustomFont.ttf".to_string(),
-                                        ),
+                                        serde_json::Value::String(rbx_font_uri.clone()),
                                     );
                                 }
                             }
@@ -377,13 +442,14 @@ pub fn apply_font_mod(version_dir: &Path, cfg: &AppConfig) -> Result<String, Str
 // Reversible Texture / Purple Sky / No-Sounds Safe Client Mods
 // ============================================================================
 
-/// Encodes a tiny solid-color uncompressed RGBA DDS texture (used for Purple Sky & Flat Textures).
+/// Encodes a solid-color uncompressed RGBA DDS texture matching Roblox's native `.tex` header
+/// (`0x0000100F`: CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT).
 fn encode_solid_rgba_dds(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixel_bytes = (width * height * 4) as usize;
     let mut out = Vec::with_capacity(128 + pixel_bytes);
     out.extend_from_slice(b"DDS ");
     out.extend_from_slice(&124u32.to_le_bytes()); // dwSize
-    out.extend_from_slice(&0x0002_100Fu32.to_le_bytes()); // flags: CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT
+    out.extend_from_slice(&0x0000_100Fu32.to_le_bytes()); // flags: CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT
     out.extend_from_slice(&height.to_le_bytes());
     out.extend_from_slice(&width.to_le_bytes());
     out.extend_from_slice(&(width * 4).to_le_bytes()); // pitch
@@ -421,10 +487,16 @@ fn sync_purple_sky_mod(version_dir: &Path, enable: bool) -> usize {
         "sky512_lf.tex",
         "sky512_rt.tex",
         "sky512_up.tex",
+        "indoor512_bk.tex",
+        "indoor512_dn.tex",
+        "indoor512_ft.tex",
+        "indoor512_lf.tex",
+        "indoor512_rt.tex",
+        "indoor512_up.tex",
     ];
     let mut changed = 0usize;
     if enable {
-        let dds = encode_solid_rgba_dds(16, 16, [88, 36, 148, 255]);
+        let dds = encode_solid_rgba_dds(128, 128, [88, 36, 148, 255]);
         for f in faces {
             let dst = sky_dir.join(f);
             if dst.is_file() {
@@ -445,15 +517,15 @@ fn sync_purple_sky_mod(version_dir: &Path, enable: bool) -> usize {
     changed
 }
 
-/// Reversible "No Textures" mode: safely moves PlatformContent material folders into `backups/materials`
-/// when active, and restores them when turned off (zero data loss).
+/// Reversible "No Textures" mode: safely moves PlatformContent material folders into `backups/platform_textures`
+/// (cross-drive-safe, strictly preserving `sky`, `terrain`, `ui`, and `_content_sky`) and restores them when off.
 fn sync_no_textures_mod(version_dir: &Path, enable: bool) -> usize {
     let tex_root = version_dir.join("PlatformContent").join("pc").join("textures");
     if !tex_root.is_dir() {
         return 0;
     }
     let bak_root = backups_dir().join("platform_textures");
-    let skip = ["sky", "terrain"];
+    let skip = ["sky", "terrain", "ui", "_content_sky"];
     let mut count = 0usize;
 
     if enable {
@@ -467,7 +539,7 @@ fn sync_no_textures_mod(version_dir: &Path, enable: bool) -> usize {
                 let p = entry.path();
                 if p.is_dir() {
                     let bak_dst = bak_root.join(&name);
-                    if !bak_dst.exists() && fs::rename(&p, &bak_dst).is_ok() {
+                    if !bak_dst.exists() && move_dir_safe(&p, &bak_dst) {
                         count += 1;
                     }
                 }
@@ -478,7 +550,7 @@ fn sync_no_textures_mod(version_dir: &Path, enable: bool) -> usize {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let dst = tex_root.join(&name);
-                if !dst.exists() && fs::rename(entry.path(), &dst).is_ok() {
+                if !dst.exists() && move_dir_safe(&entry.path(), &dst) {
                     count += 1;
                 }
             }
@@ -487,38 +559,48 @@ fn sync_no_textures_mod(version_dir: &Path, enable: bool) -> usize {
     count
 }
 
-/// Reversible "No Sounds" standalone toggle: moves stock `content/sounds` audio files to backup
-/// and replaces them with silent stubs when active, restoring originals when disabled.
+/// Reversible "No Sounds" standalone toggle: safely moves stock `content/sounds` audio files
+/// (`.mp3`, `.ogg`, `.wav`) into `backups/sounds/` when active and restores originals when disabled.
 fn sync_no_sounds_mod(version_dir: &Path, enable: bool) -> usize {
     let sounds_dir = version_dir.join("content").join("sounds");
     if !sounds_dir.is_dir() {
         return 0;
     }
-    // Minimal silent 44-byte WAV header
-    const SILENT_WAV: [u8; 44] = [
-        b'R', b'I', b'F', b'F', 36, 0, 0, 0, b'W', b'A', b'V', b'E', b'f', b'm', b't', b' ',
-        16, 0, 0, 0, 1, 0, 1, 0, 0x44, 0xAC, 0, 0, 0x88, 0x58, 0x01, 0, 2, 0, 16, 0, b'd', b'a',
-        b't', b'a', 0, 0, 0, 0,
-    ];
+    let bak_dir = backups_dir().join("sounds");
     let mut count = 0usize;
-    if let Ok(rd) = fs::read_dir(&sounds_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
-                continue;
-            };
-            if !ext.eq_ignore_ascii_case("ogg") && !ext.eq_ignore_ascii_case("wav") {
-                continue;
-            }
-            let fname = entry.file_name().to_string_lossy().to_string();
-            let rel = format!("sounds/{fname}");
-            if enable {
-                backup_file_once(&p, &rel);
-                if fs::write(&p, SILENT_WAV).is_ok() {
+    if enable {
+        let _ = fs::create_dir_all(&bak_dir);
+        if let Ok(rd) = fs::read_dir(&sounds_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext.eq_ignore_ascii_case("mp3")
+                    && !ext.eq_ignore_ascii_case("ogg")
+                    && !ext.eq_ignore_ascii_case("wav")
+                {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                let bak_dst = bak_dir.join(&fname);
+                if !bak_dst.exists() {
+                    if move_file_safe(&p, &bak_dst) {
+                        count += 1;
+                    }
+                } else if fs::remove_file(&p).is_ok() {
                     count += 1;
                 }
-            } else if restore_file_from_backup(&p, &rel) {
-                count += 1;
+            }
+        }
+    } else if bak_dir.is_dir() {
+        if let Ok(rd) = fs::read_dir(&bak_dir) {
+            for entry in rd.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                let dst = sounds_dir.join(&fname);
+                if fs::copy(entry.path(), &dst).is_ok() {
+                    count += 1;
+                }
             }
         }
     }

@@ -443,13 +443,67 @@ fn build_place_launcher_url(target: &ParsedServerTarget) -> Option<String> {
     }
 }
 
+/// Percent-encodes a URL string for Roblox's `placelauncherurl:` protocol parameter.
+fn percent_encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Builds Roblox Player's modern `launchmode:play` protocol URI for direct Place / Private Server joins.
+pub fn build_play_protocol_uri(
+    ticket: Option<&str>,
+    place_launcher_url: &str,
+    tracker_id: &str,
+    launch_time_ms: u128,
+) -> String {
+    let encoded_pl = percent_encode_uri_component(place_launcher_url);
+    match ticket {
+        Some(t) if !t.is_empty() => format!(
+            "roblox-player:1+launchmode:play+gameinfo:{t}+launchtime:{launch_time_ms}+placelauncherurl:{encoded_pl}+browsertrackerid:{tracker_id}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+        ),
+        _ => format!(
+            "roblox-player:1+launchmode:play+launchtime:{launch_time_ms}+placelauncherurl:{encoded_pl}+browsertrackerid:{tracker_id}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+        ),
+    }
+}
+
 /// Prepares FastFlags, Mods, and Pre-Launch Optimizations, then spawns `RobloxPlayerBeta.exe`
 /// (optionally signed in as `account` and/or joining `private_server` or raw `uri_arg`).
+/// When `wait_for_post_launch` is true (used by CLI/browser URI launches), blocks until
+/// process priority, EcoQoS, and custom window icon are applied before returning.
 pub async fn launch_roblox(
     cfg: &AppConfig,
     account: Option<&AccountEntry>,
     private_server: Option<&PrivateServerEntry>,
     raw_uri: Option<&str>,
+) -> Result<(u32, String), String> {
+    launch_roblox_inner(cfg, account, private_server, raw_uri, false).await
+}
+
+/// Same as `launch_roblox`, but waits for post-launch Priority/EcoQoS/Icon setup to finish
+/// (essential when launched from a browser `roblox-player:` URI where `main()` exits immediately).
+pub async fn launch_roblox_and_wait_post(
+    cfg: &AppConfig,
+    account: Option<&AccountEntry>,
+    private_server: Option<&PrivateServerEntry>,
+    raw_uri: Option<&str>,
+) -> Result<(u32, String), String> {
+    launch_roblox_inner(cfg, account, private_server, raw_uri, true).await
+}
+
+async fn launch_roblox_inner(
+    cfg: &AppConfig,
+    account: Option<&AccountEntry>,
+    private_server: Option<&PrivateServerEntry>,
+    raw_uri: Option<&str>,
+    wait_for_post_launch: bool,
 ) -> Result<(u32, String), String> {
     let (version_name, version_dir) = find_installed_roblox().ok_or_else(|| {
         "Roblox is not installed. Open Cleanup -> Reinstall Roblox to install it first.".to_string()
@@ -481,6 +535,11 @@ pub async fn launch_roblox(
 
     // 3. Apply Pre-Launch System Optimizations (FSO, High-Perf GPU, Power Plan, Companion Apps)
     apply_pre_launch_optimizations(&player_exe, cfg);
+
+    // Sync GlobalBasicSettings_13.xml FPS cap if target_fps was explicitly configured
+    if cfg.fast_flags.fps_uncap_discovered || cfg.fast_flags.target_fps != 240 {
+        let _ = crate::gbs::sync_gbs_fps_cap(cfg.fast_flags.target_fps);
+    }
 
     // 4. Build RobloxPlayerBeta.exe arguments
     let now_ms = SystemTime::now()
@@ -521,23 +580,19 @@ pub async fn launch_roblox(
             }
             _ => {
                 if let Some(pl_url) = build_place_launcher_url(&parsed) {
-                    if let Some(acc) = account.filter(|a| !a.roblosecurity.trim().is_empty()) {
-                        let ticket = exchange_auth_ticket(&acc.roblosecurity).await?;
-                        args.push("--play".to_string());
-                        args.push("-a".to_string());
-                        args.push("https://auth.roblox.com/v1/authentication-ticket/redeem".to_string());
-                        args.push("-t".to_string());
-                        args.push(ticket);
-                        args.push("-j".to_string());
-                        args.push(pl_url);
-                        args.push("-b".to_string());
-                        args.push(tracker_id);
-                        args.push(format!("--launchtime={now_ms}"));
+                    let ticket = if let Some(acc) =
+                        account.filter(|a| !a.roblosecurity.trim().is_empty())
+                    {
+                        Some(exchange_auth_ticket(&acc.roblosecurity).await?)
                     } else {
-                        args.push("--play".to_string());
-                        args.push("-j".to_string());
-                        args.push(pl_url);
-                    }
+                        None
+                    };
+                    args.push(build_play_protocol_uri(
+                        ticket.as_deref(),
+                        &pl_url,
+                        &tracker_id,
+                        now_ms,
+                    ));
                 }
             }
         }
@@ -559,7 +614,7 @@ pub async fn launch_roblox(
 
     // 5. Post-launch optimizations (Priority, EcoQoS, Custom Icon)
     let cfg_clone = cfg.clone();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         // Give Roblox a moment to initialize process and create its main window
         std::thread::sleep(std::time::Duration::from_millis(800));
         apply_post_launch_optimizations(pid, &cfg_clone);
@@ -575,6 +630,9 @@ pub async fn launch_roblox(
             }
         }
     });
+    if wait_for_post_launch {
+        let _ = handle.join();
+    }
 
     Ok((pid, launch_desc))
 }

@@ -104,11 +104,15 @@ pub fn parse_gbs_xml(xml: &str, readonly_locked: bool) -> InGameSettings {
         .and_then(|x| x.parse::<u32>().ok())
     {
         s.start_quality = v.min(10);
+    } else if let Some(v) = extract_tag(xml, "<int name=\"GraphicsQualityLevel\">", "</int>")
+        .and_then(|x| x.parse::<u32>().ok())
+    {
+        s.start_quality = v.min(10);
     }
     if let Some(v) = extract_tag(xml, "<bool name=\"Fullscreen\">", "</bool>") {
         s.fullscreen = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = extract_tag(xml, "<bool name=\"StartMaximized\">", "</bool>") {
+    if let Some(v) = extract_tag(xml, "<bool name=\"MaxQualityEnabled\">", "</bool>") {
         s.max_quality = v.eq_ignore_ascii_case("true");
     } else if s.start_quality == 10 {
         s.max_quality = true;
@@ -127,7 +131,11 @@ pub fn parse_gbs_xml(xml: &str, readonly_locked: bool) -> InGameSettings {
     s.master_volume_pct = parse_pct("<float name=\"MasterVolume\">", 100);
     s.studio_volume_pct = parse_pct("<float name=\"MasterVolumeStudio\">", 100);
     s.party_volume_pct = parse_pct("<float name=\"PartyVoiceVolume\">", 100);
-    s.voice_chat_volume_pct = parse_pct("<float name=\"MasterVolumeVoice\">", 100);
+    s.voice_chat_volume_pct = if extract_tag(xml, "<float name=\"VoiceChatVolume\">", "</float>").is_some() {
+        parse_pct("<float name=\"VoiceChatVolume\">", 100)
+    } else {
+        parse_pct("<float name=\"MasterVolumeVoice\">", 100)
+    };
 
     if let Some(v) = extract_tag(xml, "<float name=\"MouseSensitivity\">", "</float>")
         .and_then(|x| x.parse::<f32>().ok())
@@ -180,16 +188,27 @@ pub fn apply_settings_to_xml(xml_in: &str, s: &InGameSettings) -> String {
         *xml = upsert_tag(xml, &open, "</float>", &full);
     };
 
+    let set_vec2 = |xml: &mut String, name: &str, val: f32| {
+        let open = format!("<Vector2 name=\"{name}\">");
+        let full = format!("{open}\r\n\t\t\t\t<X>{val:.4}</X>\r\n\t\t\t\t<Y>{val:.4}</Y>\r\n\t\t\t</Vector2>");
+        *xml = upsert_tag(xml, &open, "</Vector2>", &full);
+    };
+
+    let sens = s.mouse_sensitivity.clamp(0.01, 10.0);
     set_int(&mut xml, "FramerateCap", fps_val);
     set_tok(&mut xml, "SavedQualityLevel", effective_quality);
+    set_int(&mut xml, "GraphicsQualityLevel", effective_quality as i32);
     set_bool(&mut xml, "Fullscreen", s.fullscreen);
-    set_bool(&mut xml, "StartMaximized", s.max_quality);
+    set_bool(&mut xml, "MaxQualityEnabled", s.max_quality);
     set_bool(&mut xml, "VignetteEnabled", s.vignette);
+    set_bool(&mut xml, "VignetteEnabledCustomOption", s.vignette);
     set_flt(&mut xml, "MasterVolume", (s.master_volume_pct as f32 / 100.0).clamp(0.0, 1.0));
     set_flt(&mut xml, "MasterVolumeStudio", (s.studio_volume_pct as f32 / 100.0).clamp(0.0, 1.0));
     set_flt(&mut xml, "PartyVoiceVolume", (s.party_volume_pct as f32 / 100.0).clamp(0.0, 1.0));
-    set_flt(&mut xml, "MasterVolumeVoice", (s.voice_chat_volume_pct as f32 / 100.0).clamp(0.0, 1.0));
-    set_flt(&mut xml, "MouseSensitivity", s.mouse_sensitivity.clamp(0.01, 10.0));
+    set_flt(&mut xml, "VoiceChatVolume", (s.voice_chat_volume_pct as f32 / 100.0).clamp(0.0, 1.0));
+    set_flt(&mut xml, "MouseSensitivity", sens);
+    set_vec2(&mut xml, "MouseSensitivityFirstPerson", sens);
+    set_vec2(&mut xml, "MouseSensitivityThirdPerson", sens);
     set_bool(&mut xml, "CameraYInverted", s.invert_camera_y);
     set_flt(&mut xml, "HapticStrength", s.haptic_strength.clamp(0.0, 1.0));
 
@@ -302,8 +321,10 @@ mod tests {
 			<int name="FramerateCap">144</int>
 			<token name="SavedQualityLevel">4</token>
 			<bool name="Fullscreen">true</bool>
+			<bool name="MaxQualityEnabled">false</bool>
 			<bool name="VignetteEnabled">false</bool>
 			<float name="MasterVolume">0.75</float>
+			<float name="VoiceChatVolume">0.50</float>
 			<float name="MouseSensitivity">0.42</float>
 			<bool name="CameraYInverted">true</bool>
 		</Properties>
@@ -313,13 +334,20 @@ mod tests {
         assert_eq!(parsed.framerate_limit, 144);
         assert_eq!(parsed.start_quality, 4);
         assert!(parsed.fullscreen);
+        assert!(!parsed.max_quality);
         assert!(!parsed.vignette);
         assert_eq!(parsed.master_volume_pct, 75);
+        assert_eq!(parsed.voice_chat_volume_pct, 50);
         assert!(parsed.invert_camera_y);
 
         let updated = apply_settings_to_xml(sample, &parsed);
+        assert!(updated.contains("<bool name=\"MaxQualityEnabled\">false</bool>"));
+        assert!(updated.contains("<float name=\"VoiceChatVolume\">0.5000</float>"));
+        assert!(updated.contains("<Vector2 name=\"MouseSensitivityFirstPerson\">"));
+        assert!(updated.contains("<bool name=\"VignetteEnabledCustomOption\">false</bool>"));
         let reparsed = parse_gbs_xml(&updated, false);
         assert_eq!(reparsed.framerate_limit, 144);
         assert_eq!(reparsed.master_volume_pct, 75);
+        assert_eq!(reparsed.voice_chat_volume_pct, 50);
     }
 }

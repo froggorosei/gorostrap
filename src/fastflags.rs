@@ -264,20 +264,32 @@ pub fn compile_effective_flags(cfg: &AppConfig) -> BTreeMap<String, Value> {
     let ff = &cfg.fast_flags;
     let sf = &cfg.safe_flags;
 
-    // 1. Rendering Mode
+    // 1. Rendering Mode (explicitly disable competing graphics API flags like Froststrap)
     match ff.rendering_mode {
         RenderingMode::Automatic => {}
         RenderingMode::Direct3D11 => {
             flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::Bool(true));
+            flags.insert("FFlagDebugGraphicsPreferD3D11FL10".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferVulkan".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferOpenGL".into(), Value::Bool(false));
             flags.insert("FFlagDebugGraphicsDisableVulkan".into(), Value::Bool(true));
         }
         RenderingMode::Direct3D10 => {
+            flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::Bool(false));
             flags.insert("FFlagDebugGraphicsPreferD3D11FL10".into(), Value::Bool(true));
+            flags.insert("FFlagDebugGraphicsPreferVulkan".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferOpenGL".into(), Value::Bool(false));
         }
         RenderingMode::Vulkan => {
+            flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferD3D11FL10".into(), Value::Bool(false));
             flags.insert("FFlagDebugGraphicsPreferVulkan".into(), Value::Bool(true));
+            flags.insert("FFlagDebugGraphicsPreferOpenGL".into(), Value::Bool(false));
         }
         RenderingMode::OpenGL => {
+            flags.insert("FFlagDebugGraphicsPreferD3D11".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferD3D11FL10".into(), Value::Bool(false));
+            flags.insert("FFlagDebugGraphicsPreferVulkan".into(), Value::Bool(false));
             flags.insert("FFlagDebugGraphicsPreferOpenGL".into(), Value::Bool(true));
         }
     }

@@ -6,7 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
@@ -27,11 +27,11 @@ use windows::Win32::UI::Controls::Dialogs::{
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CopyIcon, DestroyIcon, EnumWindows, GetIconInfo, GetWindowThreadProcessId, IsWindowVisible,
-    LoadCursorW, LoadImageW, SendMessageTimeoutW, SetWindowPos, ShowWindow, HICON, ICONINFO,
-    ICON_BIG, ICON_SMALL, ICON_SMALL2, IDC_ARROW, IMAGE_ICON, LR_LOADFROMFILE, SMTO_ABORTIFHUNG,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
-    SW_SHOW, WM_SETICON,
+    CopyIcon, DestroyIcon, EnumWindows, GetIconInfo, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, LoadCursorW, LoadImageW, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, HICON, ICONINFO, ICON_BIG, ICON_SMALL, ICON_SMALL2, IDC_ARROW,
+    IMAGE_ICON, LR_LOADFROMFILE, SMTO_ABORTIFHUNG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WM_SETICON,
 };
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -236,7 +236,7 @@ pub fn terminate_processes_by_name(exe_name: &str) -> usize {
     killed
 }
 
-/// Finds all visible top-level windows belonging to `pid`.
+/// Finds all visible top-level windows belonging to `pid` (filtering out tiny helper/IME windows).
 pub fn find_windows_for_pid(pid: u32) -> Vec<isize> {
     struct Ctx {
         target_pid: u32,
@@ -248,7 +248,13 @@ pub fn find_windows_for_pid(pid: u32) -> Vec<isize> {
             let mut wpid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut wpid));
             if wpid == ctx.target_pid {
-                ctx.hwnds.push(hwnd.0 as isize);
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && (rect.right - rect.left) >= 200
+                    && (rect.bottom - rect.top) >= 150
+                {
+                    ctx.hwnds.push(hwnd.0 as isize);
+                }
             }
         }
         BOOL(1)
@@ -261,6 +267,42 @@ pub fn find_windows_for_pid(pid: u32) -> Vec<isize> {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     ctx.hwnds
+}
+
+/// Finds the primary application window `HWND` for `pid` (even if currently hidden to tray!).
+pub fn find_own_main_hwnd() -> Option<isize> {
+    struct Ctx {
+        target_pid: u32,
+        best: Option<(i32, isize)>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Ctx);
+        let mut wpid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+        if wpid == ctx.target_pid {
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                // Exclude tiny tray/helper windows and hidden WGL dummy windows (>2500px)
+                if (400..=2400).contains(&w) && (300..=1800).contains(&h) {
+                    let area = w * h;
+                    if ctx.best.is_none_or(|(best_area, _)| area > best_area) {
+                        ctx.best = Some((area, hwnd.0 as isize));
+                    }
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx {
+        target_pid: std::process::id(),
+        best: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.best.map(|(_, h)| h)
 }
 
 /// Applies an `.ico` file to every visible window of `pid` using `WM_SETICON`.
@@ -358,15 +400,15 @@ pub fn apply_dark_title_bar(rgb: [u8; 3]) -> bool {
     true
 }
 
-/// Hides or shows Gorostrap's own window (used for Hide to Tray / Close to Tray).
+/// Hides or shows Gorostrap's main window (used for Hide to Tray / Close to Tray).
 pub fn set_own_window_visible(visible: bool) {
-    let hwnds = find_windows_for_pid(std::process::id());
-    for raw in hwnds {
+    if let Some(raw) = find_own_main_hwnd() {
         let hwnd = HWND(raw as *mut core::ffi::c_void);
         unsafe {
             let _ = ShowWindow(hwnd, if visible { SW_RESTORE } else { SW_HIDE });
             if visible {
                 let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
             }
         }
     }
@@ -424,17 +466,19 @@ pub fn capture_windows_desktop_cursor_rgba() -> Result<(u32, u32, Vec<u8>), Stri
 
         let is_mono = info.hbmColor.0.is_null();
         let width = bm.bmWidth as u32;
+        let full_height = bm.bmHeight.unsigned_abs().max(1);
         let height = if is_mono {
-            (bm.bmHeight / 2).max(1) as u32
+            (full_height / 2).max(1)
         } else {
-            bm.bmHeight as u32
+            full_height
         };
+        let fetch_height = if is_mono { height * 2 } else { height };
 
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
-                biHeight: -(height as i32), // top-down
+                biHeight: -(fetch_height as i32), // top-down
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -443,12 +487,12 @@ pub fn capture_windows_desktop_cursor_rgba() -> Result<(u32, u32, Vec<u8>), Stri
             ..Default::default()
         };
 
-        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        let mut bgra = vec![0u8; (width * fetch_height * 4) as usize];
         let lines = GetDIBits(
             hdc,
             target_bmp,
             0,
-            height,
+            fetch_height,
             Some(bgra.as_mut_ptr() as *mut core::ffi::c_void),
             &mut bi,
             DIB_RGB_COLORS,
@@ -467,26 +511,42 @@ pub fn capture_windows_desktop_cursor_rgba() -> Result<(u32, u32, Vec<u8>), Stri
             return Err("GetDIBits failed for desktop cursor".to_string());
         }
 
-        // Convert BGRA -> RGBA and ensure alpha is visible if monochrome
-        let mut rgba = vec![0u8; bgra.len()];
-        let mut any_alpha = false;
-        for i in (0..bgra.len()).step_by(4) {
-            let b = bgra[i];
-            let g = bgra[i + 1];
-            let r = bgra[i + 2];
-            let a = bgra[i + 3];
-            if a > 0 {
-                any_alpha = true;
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        if is_mono {
+            // Windows monochrome cursor: top half = AND mask (1=transparent), bottom half = XOR mask (1=white/invert)
+            let half_bytes = (width * height * 4) as usize;
+            for i in (0..half_bytes).step_by(4) {
+                let and_set = bgra[i] > 127;
+                let xor_set = bgra[half_bytes + i] > 127;
+                let px = match (and_set, xor_set) {
+                    (true, false) => [0, 0, 0, 0],         // transparent background
+                    (false, false) => [16, 18, 22, 255],   // solid black outline
+                    (false, true) => [255, 255, 255, 255], // solid white fill
+                    (true, true) => [220, 220, 220, 255],  // inverted -> crisp light pixel
+                };
+                rgba[i..i + 4].copy_from_slice(&px);
             }
-            rgba[i] = r;
-            rgba[i + 1] = g;
-            rgba[i + 2] = b;
-            rgba[i + 3] = a;
-        }
-        if !any_alpha {
-            for px in rgba.as_chunks_mut::<4>().0 {
-                if px[0] > 0 || px[1] > 0 || px[2] > 0 {
-                    px[3] = 255;
+        } else {
+            // Color cursor: convert BGRA -> RGBA and restore alpha if unpremultiplied/0
+            let mut any_alpha = false;
+            for i in (0..rgba.len()).step_by(4) {
+                let b = bgra[i];
+                let g = bgra[i + 1];
+                let r = bgra[i + 2];
+                let a = bgra[i + 3];
+                if a > 0 {
+                    any_alpha = true;
+                }
+                rgba[i] = r;
+                rgba[i + 1] = g;
+                rgba[i + 2] = b;
+                rgba[i + 3] = a;
+            }
+            if !any_alpha {
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    if px[0] > 0 || px[1] > 0 || px[2] > 0 {
+                        px[3] = 255;
+                    }
                 }
             }
         }

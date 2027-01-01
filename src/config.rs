@@ -831,7 +831,8 @@ impl Default for SettingsConfig {
             hide_to_tray_on_launch: false,
             close_to_tray: false,
             discord_rpc: false,
-            discord_app_id: "1314658932807106651".to_string(),
+            // Verified public Roblox Rich Presence Application ID (Bloxstrap / open-source bootstrappers)
+            discord_app_id: "1005469189907173486".to_string(),
             anti_afk: false,
             anti_afk_interval_secs: 600,
             anti_afk_only_when_focused: true,
@@ -902,6 +903,12 @@ impl AppConfig {
     }
 
     fn ensure_builtin_lists(&mut self) {
+        // Migrate old invalid placeholder Discord App ID to verified public Roblox RPC App ID
+        if self.settings.discord_app_id.trim().is_empty()
+            || self.settings.discord_app_id.trim() == "1314658932807106651"
+        {
+            self.settings.discord_app_id = "1005469189907173486".to_string();
+        }
         if !self.mods.saved_cursors.iter().any(|c| c.id == "default") {
             self.mods.saved_cursors.insert(
                 0,

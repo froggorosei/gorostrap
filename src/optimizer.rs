@@ -24,8 +24,8 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
-    REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
@@ -35,12 +35,14 @@ use windows::Win32::System::Threading::{
     PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, ProcessPowerThrottling,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MOUSEEVENTF_MOVE, MOUSEINPUT, VK_F15,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-// Standard Windows High Performance Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+// Standard Windows High Performance & Ultimate Performance Power Scheme GUIDs
 const HIGH_PERF_SCHEME_GUID: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
+const ULTIMATE_PERF_SCHEME_GUID: GUID = GUID::from_u128(0xe9a42b02_d5df_448d_aa00_03f14749eb61);
 
 static SAVED_POWER_PLAN: OnceLock<Mutex<Option<GUID>>> = OnceLock::new();
 
@@ -122,24 +124,43 @@ fn write_hkcu_sz(subkey: &str, value_name: &str, data: &str) {
     }
 }
 
+fn delete_hkcu_value(subkey: &str, value_name: &str) {
+    let sk = HSTRING::from(subkey);
+    let vn = HSTRING::from(value_name);
+    let mut hkey = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &sk, 0, KEY_SET_VALUE, &mut hkey) }.is_ok() {
+        unsafe {
+            let _ = RegDeleteValueW(hkey, &vn);
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
 pub fn apply_pre_launch_optimizations(player_exe: &Path, cfg: &AppConfig) {
     let exe_str = player_exe.to_string_lossy();
 
-    // 1. Force Discrete / High-Performance GPU in Windows DirectX user preferences
+    // 1. Force Discrete / High-Performance GPU in Windows DirectX user preferences (reversible!)
     if cfg.optimizer.force_high_perf_gpu || cfg.safe_flags.gpu_profile_enabled {
         write_hkcu_sz(
             "Software\\Microsoft\\DirectX\\UserGpuPreferences",
             &exe_str,
             "GpuPreference=2;",
         );
+    } else {
+        delete_hkcu_value("Software\\Microsoft\\DirectX\\UserGpuPreferences", &exe_str);
     }
 
-    // 2. Disable Fullscreen Optimizations for RobloxPlayerBeta.exe
+    // 2. Disable Fullscreen Optimizations for RobloxPlayerBeta.exe (reversible!)
     if cfg.optimizer.disable_fullscreen_optimizations {
         write_hkcu_sz(
             "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
             &exe_str,
             "~ DISABLEDXMAXIMIZEDWINDOWEDMODE",
+        );
+    } else {
+        delete_hkcu_value(
+            "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+            &exe_str,
         );
     }
 
@@ -217,7 +238,9 @@ pub fn enable_high_perf_power_plan() {
         }
     }
     unsafe {
-        let _ = PowerSetActiveScheme(None, Some(&HIGH_PERF_SCHEME_GUID));
+        if PowerSetActiveScheme(None, Some(&HIGH_PERF_SCHEME_GUID)).0 != 0 {
+            let _ = PowerSetActiveScheme(None, Some(&ULTIMATE_PERF_SCHEME_GUID));
+        }
     }
 }
 
@@ -284,8 +307,9 @@ pub fn is_roblox_foreground_window() -> bool {
     fg_pid != 0 && list_roblox_pids().contains(&fg_pid)
 }
 
-/// Sends a harmless net-zero pixel mouse nudge (+1px then -1px) via Win32 `SendInput`
-/// so Roblox resets its 20-minute inactivity kick timer without typing or shifting aim.
+/// Sends a harmless net-zero pixel mouse nudge (+2px then -2px) plus a silent unassigned
+/// `VK_F15` key tap via Win32 `SendInput` so Roblox's `UserInputService` resets its 20-minute
+/// inactivity kick timer without typing characters, opening menus, or shifting camera aim.
 pub fn send_anti_afk_nudge(only_when_focused: bool) -> Result<bool, String> {
     if list_roblox_pids().is_empty() {
         return Ok(false);
@@ -307,14 +331,26 @@ pub fn send_anti_afk_nudge(only_when_focused: bool) -> Result<bool, String> {
             },
         },
     };
+    let make_f15 = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_F15,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
 
-    let nudge_right = [make_move(1)];
-    let nudge_back = [make_move(-1)];
+    let step1 = [make_move(2), make_f15(false)];
+    let step2 = [make_move(-2), make_f15(true)];
     let size = std::mem::size_of::<INPUT>() as i32;
 
-    let sent1 = unsafe { SendInput(&nudge_right, size) };
+    let sent1 = unsafe { SendInput(&step1, size) };
     std::thread::sleep(Duration::from_millis(35));
-    let sent2 = unsafe { SendInput(&nudge_back, size) };
+    let sent2 = unsafe { SendInput(&step2, size) };
 
     if sent1 == 0 && sent2 == 0 {
         Err("Windows blocked SendInput (target window may be elevated).".to_string())
